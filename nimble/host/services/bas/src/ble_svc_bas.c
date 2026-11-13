@@ -1652,7 +1652,6 @@ ble_svc_bas_reset_values(void)
 void
 ble_svc_bas_deinit(void)
 {
-    ble_svc_bas_battery_level = 0;
 #if MYNEWT_VAL(BLE_SVC_BAS_BATTERY_LEVEL_NOTIFY_ENABLE) > 0
     ble_svc_bas_battery_handle = 0;
 #endif
@@ -1660,6 +1659,7 @@ ble_svc_bas_deinit(void)
 #if MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
     ble_svc_bas_ctx_deinit();
 #else
+    ble_svc_bas_battery_level = 0;
 #if BLE_SVC_BAS_EST_DATE
     ble_svc_bas_est_service_date_timer_deinit();
 #endif
