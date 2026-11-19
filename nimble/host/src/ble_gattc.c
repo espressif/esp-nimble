@@ -1473,12 +1473,22 @@ ble_gattc_fail_procs(uint16_t conn_handle, uint8_t op, int status)
      * entries.
      */
     while ((proc = STAILQ_FIRST(&temp_list)) != NULL) {
-        err_cb = ble_gattc_err_dispatch_get(proc->op);
+        uint8_t proc_op;
+
+        STAILQ_REMOVE_HEAD(&temp_list, next);
+
+        proc_op = proc->op;
+        err_cb = ble_gattc_err_dispatch_get(proc_op);
         if (err_cb != NULL) {
             err_cb(proc, status, 0);
         }
 
-        STAILQ_REMOVE_HEAD(&temp_list, next);
+#if MYNEWT_VAL(BLE_GATTS)
+        /* ble_gatts_indicate_err frees the proc before its app callback. */
+        if (proc_op == BLE_GATT_OP_INDICATE && err_cb != NULL) {
+            continue;
+        }
+#endif
         ble_gattc_proc_free(proc);
     }
 }
@@ -1498,17 +1508,27 @@ ble_gattc_fail_cached_procs(uint16_t conn_handle, int status)
         next = STAILQ_NEXT(proc, next);
 
         if (proc->conn_handle == conn_handle) {
-            err_cb = ble_gattc_err_dispatch_get(proc->op);
-            if (err_cb != NULL) {
-                err_cb(proc, status, 0);
-            }
+            uint8_t proc_op;
 
+            proc_op = proc->op;
             if (prev == NULL) {
                 STAILQ_REMOVE_HEAD(&ble_gattc_cached_procs, next);
             } else {
                 STAILQ_REMOVE_AFTER(&ble_gattc_cached_procs, prev, next);
             }
 
+            err_cb = ble_gattc_err_dispatch_get(proc_op);
+            if (err_cb != NULL) {
+                err_cb(proc, status, 0);
+            }
+
+#if MYNEWT_VAL(BLE_GATTS)
+            /* ble_gatts_indicate_err frees the proc before its app callback. */
+            if (proc_op == BLE_GATT_OP_INDICATE && err_cb != NULL) {
+                proc = next;
+                continue;
+            }
+#endif
             ble_gattc_proc_free(proc);
         } else {
             prev = proc;
@@ -1579,7 +1599,67 @@ ble_gattc_proc_timeout(struct ble_gattc_proc *proc)
         cb(proc);
     }
 }
+#endif
 
+#if MYNEWT_VAL(BLE_GATTS)
+static void
+ble_gatts_clear_indicate_val_handle(uint16_t conn_handle,
+                                    uint16_t chr_val_handle)
+{
+    struct ble_hs_conn *conn;
+
+    ble_hs_lock();
+    conn = ble_hs_conn_find(conn_handle);
+    if (conn != NULL &&
+        conn->bhc_gatt_svr.indicate_val_handle == chr_val_handle) {
+        conn->bhc_gatt_svr.indicate_val_handle = 0;
+    }
+    ble_hs_unlock();
+}
+
+static void
+ble_gatts_set_indicate_teardown_flag(uint16_t conn_handle, int on)
+{
+    struct ble_hs_conn *conn;
+
+    ble_hs_lock();
+    conn = ble_hs_conn_find(conn_handle);
+    if (conn != NULL) {
+        if (on) {
+            conn->bhc_flags |= BLE_HS_CONN_F_INDICATE_TEARDOWN;
+        } else {
+            conn->bhc_flags &= ~BLE_HS_CONN_F_INDICATE_TEARDOWN;
+        }
+    }
+    ble_hs_unlock();
+}
+
+#endif
+
+/* Called by ble_gatts_indicate_custom(), which is compiled whatever GATT roles
+ * are enabled, so it must not depend on BLE_GATTS.
+ */
+static int
+ble_gatts_can_send_indicate(uint16_t conn_handle)
+{
+    struct ble_hs_conn *conn;
+    int rc;
+
+    ble_hs_lock();
+    conn = ble_hs_conn_find(conn_handle);
+    if (conn == NULL ||
+        (conn->bhc_flags &
+         (BLE_HS_CONN_F_TERMINATING | BLE_HS_CONN_F_INDICATE_TEARDOWN))) {
+        rc = BLE_HS_ENOTCONN;
+    } else {
+        rc = 0;
+    }
+    ble_hs_unlock();
+
+    return rc;
+}
+
+#if MYNEWT_VAL(BLE_GATTC)
 /**
  * Times out expired GATT client procedures.
  *
@@ -1602,13 +1682,35 @@ ble_gattc_timer(void)
 
     /* Terminate the connection associated with each timed-out procedure. */
     while ((proc = STAILQ_FIRST(&exp_list)) != NULL) {
+        uint16_t conn_handle;
+#if MYNEWT_VAL(BLE_GATTS)
+        uint8_t proc_op;
+#endif
+
         STATS_INC(ble_gattc_stats, proc_timeout);
+
+        conn_handle = proc->conn_handle;
+#if MYNEWT_VAL(BLE_GATTS)
+        proc_op = proc->op;
+#endif
+        STAILQ_REMOVE_HEAD(&exp_list, next);
 
         ble_gattc_proc_timeout(proc);
 
-        ble_gap_terminate(proc->conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
 
-        STAILQ_REMOVE_HEAD(&exp_list, next);
+#if MYNEWT_VAL(BLE_GATTS)
+        /* ble_gatts_indicate_tmo frees the proc before its app callback. */
+        if (proc_op == BLE_GATT_OP_INDICATE &&
+            ble_gattc_tmo_dispatch_get(proc_op) != NULL) {
+            /* Keep indications blocked on this connection after timeout.
+             * Handle Value Confirmation carries no attribute handle, so a late
+             * confirm from the timed-out indication could otherwise complete a
+             * different indication if the link survives longer than expected.
+             */
+            continue;
+        }
+#endif
         ble_gattc_proc_free(proc);
     }
 
@@ -1661,6 +1763,21 @@ ble_gattc_recover_gatt_proc(uint16_t conn_handle, int enc_status)
         next = STAILQ_NEXT(proc, next);
 
         if (proc->conn_handle == conn_handle) {
+            uint8_t proc_op;
+            int cb_freed;
+
+            proc_op = proc->op;
+            cb_freed = 0;
+
+            /* Unlink before any callback: an error handler may release the
+             * procedure, and the list must not be walked through it afterwards.
+             */
+            if (!prev) {
+                STAILQ_REMOVE_HEAD(&ble_gattc_cached_procs, next);
+            } else {
+                STAILQ_REMOVE_AFTER(&ble_gattc_cached_procs, prev, next);
+            }
+
             if (enc_status == 0) {
                 switch (proc->op) {
                 case BLE_GATT_OP_READ:
@@ -1736,19 +1853,23 @@ skip_recovery:
                     break;
 		}
             } else {
-                err_cb = ble_gattc_err_dispatch_get(proc->op);
+                err_cb = ble_gattc_err_dispatch_get(proc_op);
                 if (err_cb != NULL) {
                     err_cb(proc, BLE_HS_ERR_ATT_BASE + proc->error.status, proc->error.att_handle);
+#if MYNEWT_VAL(BLE_GATTS)
+                    /* ble_gatts_indicate_err frees the proc before its app
+                     * callback; do not release it a second time.
+                     */
+                    if (proc_op == BLE_GATT_OP_INDICATE) {
+                        cb_freed = 1;
+                    }
+#endif
                 }
             }
 
-            if (!prev) {
-                STAILQ_REMOVE_HEAD(&ble_gattc_cached_procs, next);
-            } else {
-                STAILQ_REMOVE_AFTER(&ble_gattc_cached_procs, prev, next);
+            if (!cb_freed) {
+                ble_gattc_proc_free(proc);
             }
-
-            ble_gattc_proc_free(proc);
             proc = prev;
         }
 
@@ -6263,24 +6384,42 @@ static void
 ble_gatts_indicate_err(struct ble_gattc_proc *proc, int status,
                        uint16_t att_handle)
 {
+    uint16_t conn_handle;
+    uint16_t chr_val_handle;
     int rc;
 
     ble_gattc_dbg_assert_proc_not_inserted(proc);
 
-    if (status != BLE_HS_ENOTCONN) {
-        rc = ble_gatts_rx_indicate_ack(proc->conn_handle,
-                                       proc->indicate.chr_val_handle);
+    conn_handle = proc->conn_handle;
+    chr_val_handle = proc->indicate.chr_val_handle;
+
+    if (status == BLE_HS_ENOTCONN) {
+        /* Connection teardown does not have a real indication ack.  Clear the
+         * outstanding indicate state directly if the connection still exists.
+         */
+        ble_gatts_set_indicate_teardown_flag(conn_handle, 1);
+        ble_gatts_clear_indicate_val_handle(conn_handle, chr_val_handle);
+    } else {
+        rc = ble_gatts_rx_indicate_ack(conn_handle, chr_val_handle);
         if (rc != 0) {
+            /* Caller must not free; release here on this early exit. */
+            ble_gattc_proc_free(proc);
             return;
         }
     }
 
-    /* Tell the application about the received acknowledgment. */
-    ble_gap_notify_tx_event(status, proc->conn_handle,
-                            proc->indicate.chr_val_handle, 1);
+    /* Release before notifying the application so a callback-triggered
+     * indication can reuse the procedure entry immediately.
+     */
+    ble_gattc_proc_free(proc);
 
-    /* Send the next indication if one is pending. */
-    ble_gatts_send_next_indicate(proc->conn_handle);
+    /* Tell the application about the received acknowledgment. */
+    ble_gap_notify_tx_event(status, conn_handle, chr_val_handle, 1);
+
+    if (status != BLE_HS_ENOTCONN) {
+        /* Send the next indication if one is pending. */
+        ble_gatts_send_next_indicate(conn_handle);
+    }
 }
 #endif
 
@@ -6288,11 +6427,23 @@ ble_gatts_indicate_err(struct ble_gattc_proc *proc, int status,
 static void
 ble_gatts_indicate_tmo(struct ble_gattc_proc *proc)
 {
+    uint16_t conn_handle;
+    uint16_t chr_val_handle;
+
     BLE_HS_DBG_ASSERT(!ble_hs_locked_by_cur_task());
     ble_gattc_dbg_assert_proc_not_inserted(proc);
 
-    ble_gap_notify_tx_event(BLE_HS_ETIMEOUT, proc->conn_handle,
-                            proc->indicate.chr_val_handle, 1);
+    conn_handle = proc->conn_handle;
+    chr_val_handle = proc->indicate.chr_val_handle;
+    ble_gatts_set_indicate_teardown_flag(conn_handle, 1);
+    ble_gatts_clear_indicate_val_handle(conn_handle, chr_val_handle);
+
+    /* Release before notifying the application so a callback-triggered
+     * indication can reuse the procedure entry immediately.
+     */
+    ble_gattc_proc_free(proc);
+
+    ble_gap_notify_tx_event(BLE_HS_ETIMEOUT, conn_handle, chr_val_handle, 1);
 }
 #endif
 
@@ -6303,23 +6454,35 @@ ble_gatts_indicate_tmo(struct ble_gattc_proc *proc)
 static void
 ble_gatts_indicate_rx_rsp(struct ble_gattc_proc *proc)
 {
-    ble_gattc_dbg_assert_proc_not_inserted(proc);
-#if MYNEWT_VAL(BLE_GATTS)
+    uint16_t conn_handle;
+    uint16_t chr_val_handle;
     int rc;
 
-    rc = ble_gatts_rx_indicate_ack(proc->conn_handle,
-                                   proc->indicate.chr_val_handle);
+    ble_gattc_dbg_assert_proc_not_inserted(proc);
+
+    conn_handle = proc->conn_handle;
+    chr_val_handle = proc->indicate.chr_val_handle;
+    rc = 0;
+
+#if MYNEWT_VAL(BLE_GATTS)
+    rc = ble_gatts_rx_indicate_ack(conn_handle, chr_val_handle);
+#endif
+
+    /* The procedure is complete regardless of acknowledgement bookkeeping.
+     * Release it before notifying the application so a callback-triggered
+     * indication can reuse the procedure entry immediately.
+     */
+    ble_gattc_process_status(proc, BLE_HS_EDONE, false);
+
     if (rc != 0) {
         return;
     }
-#endif
 
     /* Tell the application about the received acknowledgment. */
-    ble_gap_notify_tx_event(BLE_HS_EDONE, proc->conn_handle,
-                            proc->indicate.chr_val_handle, 1);
+    ble_gap_notify_tx_event(BLE_HS_EDONE, conn_handle, chr_val_handle, 1);
 #if MYNEWT_VAL(BLE_GATTS)
     /* Send the next indication if one is pending. */
-    ble_gatts_send_next_indicate(proc->conn_handle);
+    ble_gatts_send_next_indicate(conn_handle);
 #endif
 }
 
@@ -6350,6 +6513,12 @@ ble_gatts_indicate_custom(uint16_t conn_handle, uint16_t chr_val_handle,
 #endif
 
     STATS_INC(ble_gattc_stats, indicate);
+
+    rc = ble_gatts_can_send_indicate(conn_handle);
+    if (rc != 0) {
+        proc = NULL;
+        goto done;
+    }
 
     proc = ble_gattc_proc_alloc();
     if (proc == NULL) {
@@ -6416,13 +6585,21 @@ ble_gatts_indicate_custom(uint16_t conn_handle, uint16_t chr_val_handle,
 done:
     if (rc != 0) {
         STATS_INC(ble_gattc_stats, indicate_fail);
+
+        /* Release resources before notifying the application so a
+         * callback-triggered indication can reuse the procedure entry.
+         */
+        ble_gattc_process_status(proc, rc, false);
+        os_mbuf_free_chain(txom);
+
+        ble_gap_notify_tx_event(rc, conn_handle, chr_val_handle, 1);
+        return rc;
     }
 
     /* Tell the application that an indication transmission was attempted. */
     ble_gap_notify_tx_event(rc, conn_handle, chr_val_handle, 1);
 
     ble_gattc_process_status(proc, rc, false);
-    os_mbuf_free_chain(txom);
 
     return rc;
 }
@@ -6498,10 +6675,19 @@ ble_gattc_rx_err(uint16_t conn_handle, uint16_t cid, uint16_t handle, uint16_t s
             }
         }
 #endif
-        err_cb = ble_gattc_err_dispatch_get(proc->op);
+        uint8_t proc_op;
+
+        proc_op = proc->op;
+        err_cb = ble_gattc_err_dispatch_get(proc_op);
         if (err_cb != NULL) {
             err_cb(proc, BLE_HS_ATT_ERR(status), handle);
         }
+#if MYNEWT_VAL(BLE_GATTS)
+        /* ble_gatts_indicate_err frees the proc before its app callback. */
+        if (proc_op == BLE_GATT_OP_INDICATE && err_cb != NULL) {
+            return;
+        }
+#endif
         ble_gattc_proc_free(proc);
     }
 }
@@ -6875,7 +7061,6 @@ ble_gatts_rx_indicate_rsp(uint16_t conn_handle, uint16_t cid)
                                               BLE_GATT_OP_INDICATE);
     if (proc != NULL) {
         ble_gatts_indicate_rx_rsp(proc);
-        ble_gattc_process_status(proc, BLE_HS_EDONE, false);
     }
 }
 

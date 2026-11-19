@@ -2426,7 +2426,9 @@ ble_gatts_schedule_update(struct ble_hs_conn *conn,
          * we know to send the indication upon receiving the expected ack.
          * If there isn't an outstanding indication, send this one now.
          */
-        if (conn->bhc_gatt_svr.indicate_val_handle != 0) {
+        if (conn->bhc_gatt_svr.indicate_val_handle != 0 ||
+            (conn->bhc_flags &
+             (BLE_HS_CONN_F_TERMINATING | BLE_HS_CONN_F_INDICATE_TEARDOWN))) {
             att_op = 0;
         } else {
             att_op = BLE_ATT_OP_INDICATE_REQ;
@@ -2465,17 +2467,23 @@ ble_gatts_send_next_indicate(uint16_t conn_handle)
     ble_hs_lock();
 
     conn = ble_hs_conn_find(conn_handle);
-    if (conn != NULL) {
+    /* indicate_val_handle is per-connection.  If an indication is already
+     * outstanding (e.g. the confirmation callback queued another one), leave
+     * pending CCCD updates alone until that indication is confirmed.
+     */
+    if (conn != NULL &&
+        conn->bhc_gatt_svr.indicate_val_handle == 0 &&
+        !(conn->bhc_flags &
+          (BLE_HS_CONN_F_TERMINATING | BLE_HS_CONN_F_INDICATE_TEARDOWN))) {
 #if MYNEWT_VAL(BLE_DYNAMIC_SERVICE)
         STAILQ_FOREACH(clt_cfg, &conn->bhc_gatt_svr.clt_cfgs, next) {
 #else
         for (i = 0; i < conn->bhc_gatt_svr.num_clt_cfgs; i++) {
             clt_cfg = conn->bhc_gatt_svr.clt_cfgs + i;
 #endif
-            if (clt_cfg->flags & BLE_GATTS_CLT_CFG_F_MODIFIED) {
-                BLE_HS_DBG_ASSERT(clt_cfg->flags &
-                                  BLE_GATTS_CLT_CFG_F_INDICATE);
-
+            if ((clt_cfg->flags &
+                 (BLE_GATTS_CLT_CFG_F_MODIFIED | BLE_GATTS_CLT_CFG_F_INDICATE)) ==
+                (BLE_GATTS_CLT_CFG_F_MODIFIED | BLE_GATTS_CLT_CFG_F_INDICATE)) {
                 chr_val_handle = clt_cfg->chr_val_handle;
 
                 /* Clear pending flag in anticipation of indication tx. */
