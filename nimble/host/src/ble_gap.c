@@ -509,6 +509,10 @@ typedef struct {
 #endif
 #endif
     struct ble_gap_adv_slave slaves[BLE_ADV_INSTANCES];
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+    struct ble_npl_event _ble_gap_deferred_drain_ev;
+    uint16_t _ble_gap_deferred_drain_last;
+#endif
 } ble_gap_vars_t;
 
 static ble_gap_vars_t * ble_gap_vars;
@@ -562,6 +566,11 @@ static ble_gap_vars_t * ble_gap_vars;
 #endif
 
 #define slaves                      (ble_gap_vars->slaves)
+
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+#define ble_gap_deferred_drain_ev   (ble_gap_vars->_ble_gap_deferred_drain_ev)
+#define ble_gap_deferred_drain_last (ble_gap_vars->_ble_gap_deferred_drain_last)
+#endif
 #endif /* MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC) */
 
 static void ble_gap_update_entry_free(struct ble_gap_update_entry *entry);
@@ -1322,9 +1331,10 @@ struct ble_gap_defer_meta {
     const struct ble_gap_upd_params *upd_self;
 };
 
-static void ble_gap_deferred_drain_ev(struct ble_npl_event *ev);
+static void ble_gap_deferred_drain_ev_cb(struct ble_npl_event *ev);
 static void ble_gap_deferred_drain_step(uint16_t conn_handle);
 static void ble_gap_deferred_drain_start(uint16_t conn_handle);
+static void ble_gap_deferred_drain_resched(void);
 static void ble_gap_conn_deferred_discard(struct ble_hs_conn *conn);
 static void ble_gap_deliver_deferred_gap(struct ble_gap_deferred_event *dev,
                                          uint16_t conn_handle);
@@ -1339,6 +1349,19 @@ static void ble_gap_rx_param_req_reply(uint16_t conn_handle,
                                        struct ble_gap_event *event);
 static int ble_gap_tx_param_neg_reply(uint16_t conn_handle,
                                       uint8_t reject_reason);
+
+/*
+ * Deferred GAP/ATT work is drained one item per dispatch of this single
+ * host-wide event.  Giving every connection its own event would hold a block
+ * of the NPL event pool - which is shared with the controller - for the whole
+ * lifetime of every link, even though deferral ends as soon as CONNECT has
+ * been delivered.  ble_gap_deferred_drain_last makes the links sharing the
+ * event take turns instead of one link monopolising the drain.
+ */
+#if !MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
+static struct ble_npl_event ble_gap_deferred_drain_ev;
+static uint16_t ble_gap_deferred_drain_last;
+#endif
 
 static bool
 ble_gap_deferred_conn_cb_only(uint8_t type)
@@ -1624,10 +1647,6 @@ ble_gap_deferred_drain_step(uint16_t conn_handle)
 
     ble_hs_unlock();
 
-    if (!more) {
-        ble_npl_eventq_remove(ble_hs_evq_get(), &conn->bhc_deferred_drain_ev);
-    }
-
     if (dev != NULL) {
         ble_gap_deliver_deferred_gap(dev, conn_handle);
         nimble_platform_mem_free(dev);
@@ -1667,19 +1686,71 @@ ble_gap_deferred_drain_step(uint16_t conn_handle)
         conn = ble_hs_conn_find(conn_handle);
         if (conn != NULL) {
             conn->bhc_deferred_draining = 1;
-            ble_npl_eventq_put(ble_hs_evq_get(), &conn->bhc_deferred_drain_ev);
         }
         ble_hs_unlock();
     }
 }
 
 static void
-ble_gap_deferred_drain_ev(struct ble_npl_event *ev)
+ble_gap_deferred_drain_resched(void)
 {
-    uint16_t conn_handle;
+    struct ble_hs_conn *conn;
 
-    conn_handle = (uint16_t)(uintptr_t)ble_npl_event_get_arg(ev);
+    BLE_HS_DBG_ASSERT(ble_hs_locked_by_cur_task());
+
+    for (conn = ble_hs_conn_first(); conn != NULL;
+         conn = SLIST_NEXT(conn, bhc_next)) {
+        if (conn->bhc_deferred_draining) {
+            ble_npl_eventq_put(ble_hs_evq_get(), &ble_gap_deferred_drain_ev);
+            return;
+        }
+    }
+}
+
+static void
+ble_gap_deferred_drain_ev_cb(struct ble_npl_event *ev)
+{
+    struct ble_hs_conn *conn;
+    uint16_t conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    uint16_t first = BLE_HS_CONN_HANDLE_NONE;
+    uint16_t after = BLE_HS_CONN_HANDLE_NONE;
+    bool past_last = false;
+
+    ble_hs_lock();
+    for (conn = ble_hs_conn_first(); conn != NULL;
+         conn = SLIST_NEXT(conn, bhc_next)) {
+        if (!conn->bhc_deferred_draining) {
+            continue;
+        }
+        if (first == BLE_HS_CONN_HANDLE_NONE) {
+            first = conn->bhc_handle;
+        }
+        if (conn->bhc_handle == ble_gap_deferred_drain_last) {
+            past_last = true;
+            continue;
+        }
+        if (past_last) {
+            after = conn->bhc_handle;
+            break;
+        }
+    }
+    if (after != BLE_HS_CONN_HANDLE_NONE) {
+        conn_handle = after;
+    } else {
+        conn_handle = first;
+    }
+    ble_gap_deferred_drain_last = conn_handle;
+    ble_hs_unlock();
+
+    if (conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+        return;
+    }
+
     ble_gap_deferred_drain_step(conn_handle);
+
+    ble_hs_lock();
+    ble_gap_deferred_drain_resched();
+    ble_hs_unlock();
 }
 
 static void
@@ -1705,7 +1776,7 @@ ble_gap_deferred_drain_start(uint16_t conn_handle)
 
     if (schedule) {
         conn->bhc_deferred_draining = 1;
-        ble_npl_eventq_put(ble_hs_evq_get(), &conn->bhc_deferred_drain_ev);
+        ble_npl_eventq_put(ble_hs_evq_get(), &ble_gap_deferred_drain_ev);
     }
 
     ble_hs_unlock();
@@ -1743,8 +1814,6 @@ ble_gap_conn_deferred_init(struct ble_hs_conn *conn)
 {
     BLE_HS_DBG_ASSERT(!conn->bhc_deferred_inited);
 
-    ble_npl_event_init(&conn->bhc_deferred_drain_ev, ble_gap_deferred_drain_ev,
-                       (void *)(uintptr_t)conn->bhc_handle);
     conn->bhc_deferred_inited = 1;
 }
 
@@ -1758,7 +1827,6 @@ ble_gap_conn_deferred_discard(struct ble_hs_conn *conn)
         return;
     }
 
-    ble_npl_eventq_remove(ble_hs_evq_get(), &conn->bhc_deferred_drain_ev);
     conn->bhc_deferred_draining = 0;
 
     while ((dev = STAILQ_FIRST(&conn->bhc_deferred_events)) != NULL) {
@@ -1786,7 +1854,6 @@ ble_gap_conn_deferred_cleanup(struct ble_hs_conn *conn)
     }
 
     ble_gap_conn_deferred_discard(conn);
-    ble_npl_event_deinit(&conn->bhc_deferred_drain_ev);
     conn->bhc_deferred_inited = 0;
 }
 
@@ -13763,6 +13830,13 @@ ble_gap_init(void)
         goto err;
     }
 
+    /* Initialised last so the error path never has an event to release. */
+#if NIMBLE_BLE_CONNECT && MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+    ble_npl_event_init(&ble_gap_deferred_drain_ev,
+                       ble_gap_deferred_drain_ev_cb, NULL);
+    ble_gap_deferred_drain_last = BLE_HS_CONN_HANDLE_NONE;
+#endif
+
     return 0;
 
 err:
@@ -14312,6 +14386,10 @@ ble_gap_deinit(void)
 #if MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
     if (ble_gap_vars != NULL) {
         struct ble_gap_update_entry *entry;
+
+#if NIMBLE_BLE_CONNECT && MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+        ble_npl_event_deinit(&ble_gap_deferred_drain_ev);
+#endif
         /* Free all outstanding update entries before unregistering the pool */
         while ((entry = SLIST_FIRST(&ble_gap_update_entries)) != NULL) {
             SLIST_REMOVE_HEAD(&ble_gap_update_entries, next);
@@ -14329,6 +14407,9 @@ ble_gap_deinit(void)
         ble_gap_vars = NULL;
     }
 #else
+#if NIMBLE_BLE_CONNECT && MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+    ble_npl_event_deinit(&ble_gap_deferred_drain_ev);
+#endif
     ble_npl_mutex_deinit(&preempt_done_mutex);
 #endif
 }

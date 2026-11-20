@@ -106,7 +106,6 @@ struct ble_hs_conn {
     uint16_t bhc_deferred_seq;
     STAILQ_HEAD(, ble_gap_deferred_event) bhc_deferred_events;
     STAILQ_HEAD(, ble_att_deferred_req) bhc_deferred_att_reqs;
-    struct ble_npl_event bhc_deferred_drain_ev;
 #if MYNEWT_VAL(BLE_HS_PVCY) && !MYNEWT_VAL(BLE_HOST_BASED_PRIVACY)
     uint8_t bhc_deferred_pvcy_add;
     uint8_t bhc_deferred_pvcy_replace;
