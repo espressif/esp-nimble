@@ -39,6 +39,7 @@ extern "C" {
 struct ble_l2cap_chan;
 
 #define BLE_L2CAP_COC_FLAG_STALLED              0x01
+#define BLE_L2CAP_COC_FLAG_TX_DISCARD           0x02
 
 #define BLE_L2CAP_SDU_BUFF_CNT        (MYNEWT_VAL(BLE_L2CAP_COC_SDU_BUFF_COUNT))
 

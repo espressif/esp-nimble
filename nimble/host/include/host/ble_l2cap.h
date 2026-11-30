@@ -437,11 +437,19 @@ struct ble_l2cap_event {
             struct ble_l2cap_chan *chan;
 
             /**
-             * The status of the send attempt which was stalled due to
-             * lack of credits; This can be non zero only if there
-             * is an issue with memory allocation for following SDU fragments.
-             * In such a case last SDU has been partially sent to peer device
-             * and it is up to application to decide how to handle it.
+             * Completion status of the SDU previously accepted with
+             * BLE_HS_ESTALLED. The stack owns that SDU and does not return it.
+             * Keep a copy of the payload if a retry is required.
+             *
+             *     o 0: the SDU was fully submitted.
+             *     o BLE_HS_ENOMEM: no byte of the SDU was submitted. The
+             *       channel is still up. Send a new copy to retry.
+             *     o BLE_HS_ENOTCONN: a prefix was submitted. Do not send
+             *       another SDU on this channel. The stack has attempted to
+             *       disconnect it. If BLE_L2CAP_EVENT_COC_DISCONNECTED does
+             *       not follow, call ble_l2cap_disconnect(). That call is
+             *       safe to repeat. After the channel is connected again,
+             *       send the whole SDU.
              */
             int status;
         } tx_unstalled;
@@ -580,6 +588,27 @@ int ble_l2cap_disconnect(struct ble_l2cap_chan *chan);
  * This function sends an SDU over the specified L2CAP channel. The SDU is encapsulated
  * in L2CAP frames and transmitted to the remote device.
  *
+ * Ownership of @p sdu_tx:
+ *     o 0 and BLE_HS_ESTALLED: the stack consumes @p sdu_tx. Do not free it.
+ *       BLE_HS_ESTALLED means part or none of the SDU is still waiting for
+ *       credits. Wait for BLE_L2CAP_EVENT_COC_TX_UNSTALLED before sending
+ *       another SDU. The event status says whether that SDU made progress.
+ *       The stack does not return that mbuf. Keep a payload copy to retry.
+ *     o Any other code: the caller still owns @p sdu_tx.
+ *
+ * Progress on failure:
+ *     o BLE_HS_ENOMEM: nothing from this SDU was submitted. The channel is
+ *       still up, and this mbuf may be sent again.
+ *     o BLE_HS_EBUSY: another SDU is already outstanding on this channel.
+ *     o BLE_HS_EBADDATA: @p sdu_tx is longer than the channel MTU.
+ *     o BLE_HS_ENOTCONN: the connection is down, or this channel must not
+ *       carry another SDU. That includes a prefix of an SDU already
+ *       submitted, or a disconnect already in progress. Do not send again
+ *       on this channel. If BLE_L2CAP_EVENT_COC_DISCONNECTED does not
+ *       follow, call ble_l2cap_disconnect(). That call is safe to repeat.
+ *       After the channel is up, send the whole SDU.
+ *     o Any other BLE host error: the caller still owns @p sdu_tx.
+ *
  * @param chan          Pointer to the L2CAP channel structure representing the channel to send the SDU on.
  * @param sdu_tx        Pointer to the os_mbuf structure containing the SDU (Service Data Unit) to send.
  *
@@ -587,7 +616,7 @@ int ble_l2cap_disconnect(struct ble_l2cap_chan *chan);
  *                      BLE_HS_ESTALLED: if there was not enough credits available to send whole SDU.
  *                      The application needs to wait for the event 'BLE_L2CAP_EVENT_COC_TX_UNSTALLED'
  *                      before being able to transmit more data;
- *                      Another non-zero value on failure.
+ *                      a BLE host error code on failure.
  */
 int ble_l2cap_send(struct ble_l2cap_chan *chan, struct os_mbuf *sdu_tx);
 

@@ -538,7 +538,7 @@ ble_l2cap_event_coc_unstalled(struct ble_l2cap_chan *chan, int status)
 /* WARNING: this function is called from different task contexts. We expect the
  * host to be locked (ble_hs_lock()) before entering this function! */
 static int
-ble_l2cap_coc_continue_tx(struct ble_l2cap_chan *chan)
+ble_l2cap_coc_continue_tx(struct ble_l2cap_chan *chan, bool free_on_err)
 {
     struct ble_l2cap_coc_endpoint *tx;
     uint16_t len;
@@ -548,6 +548,8 @@ ble_l2cap_coc_continue_tx(struct ble_l2cap_chan *chan)
     uint16_t sdu_size_offset;
     int rc;
     int partial_sdu;
+    int need_disconnect;
+    int was_stalled;
 
     /* If there is no data to send, just return success */
     tx = &chan->coc_tx;
@@ -655,27 +657,51 @@ ble_l2cap_coc_continue_tx(struct ble_l2cap_chan *chan)
     return 0;
 
 failed:
-    os_mbuf_free_chain(tx->sdus[0]);
+    if (free_on_err) {
+        os_mbuf_free_chain(tx->sdus[0]);
+    }
     tx->sdus[0] = NULL;
 
+    /* This K-frame was not submitted. Release it before Disconnect Request,
+     * which is allocated from the same mbuf pool. */
     os_mbuf_free_chain(txom);
 
-    /* Partial SDU already on air; disconnect so peer is not left hanging.
-     * Unlock first: ble_l2cap_sig_disconnect() locks via ble_l2cap_sig_tx().
+    /* A prefix is already queued or on air. BLE_HS_ENOMEM stays the
+     * no-progress status: nothing submitted, caller still owns sdu_tx,
+     * and the channel stays up. Any progress makes this channel unusable.
      */
     partial_sdu = (tx->data_offset > 0);
+    need_disconnect = 0;
+    if (partial_sdu) {
+        tx->flags |= BLE_L2CAP_COC_FLAG_TX_DISCARD;
+        if (rc != BLE_HS_ENOTCONN) {
+            BLE_HS_LOG(INFO,
+                       "CoC TX aborted after %u bytes (rc=%d), disconnecting\n",
+                       (unsigned)tx->data_offset, rc);
+            need_disconnect = 1;
+        }
+        rc = BLE_HS_ENOTCONN;
+    }
     tx->data_offset = 0;
 
-    if (tx->flags & BLE_L2CAP_COC_FLAG_STALLED) {
+    was_stalled = (tx->flags & BLE_L2CAP_COC_FLAG_STALLED) != 0;
+    if (was_stalled) {
         tx->flags &= ~BLE_L2CAP_COC_FLAG_STALLED;
-        ble_hs_unlock();
-        ble_l2cap_event_coc_unstalled(chan, rc);
-    } else {
-        ble_hs_unlock();
+    }
+    ble_hs_unlock();
+
+    if (need_disconnect) {
+        int disc_rc;
+
+        disc_rc = ble_l2cap_sig_disconnect(chan);
+        if (disc_rc != 0) {
+            BLE_HS_LOG(ERROR, "CoC disconnect request failed rc=%d\n",
+                       disc_rc);
+        }
     }
 
-    if (partial_sdu && rc != BLE_HS_ENOTCONN) {
-        ble_l2cap_sig_disconnect(chan);
+    if (was_stalled) {
+        ble_l2cap_event_coc_unstalled(chan, rc);
     }
 
     return rc;
@@ -712,7 +738,7 @@ ble_l2cap_coc_le_credits_update(uint16_t conn_handle, uint16_t dcid,
     chan->coc_tx.credits += credits;
 
     /* leave the host locked on purpose when ble_l2cap_coc_continue_tx() */
-    ble_l2cap_coc_continue_tx(chan);
+    ble_l2cap_coc_continue_tx(chan, true);
 }
 
 int
@@ -781,8 +807,9 @@ ble_l2cap_coc_recv_ready(struct ble_l2cap_chan *chan, struct os_mbuf *sdu_rx)
 }
 
 /**
- * Transmits a packet over a connection-oriented channel.  This function only
- * consumes the supplied mbuf on success.
+ * Transmits a packet over a connection-oriented channel.
+ * sdu_tx is consumed on 0 and BLE_HS_ESTALLED. Any other return leaves it
+ * owned by the caller. See ble_l2cap_send().
  */
 int
 ble_l2cap_coc_send(struct ble_l2cap_chan *chan, struct os_mbuf *sdu_tx)
@@ -797,6 +824,20 @@ ble_l2cap_coc_send(struct ble_l2cap_chan *chan, struct os_mbuf *sdu_tx)
     }
 
     ble_hs_lock();
+    if (chan->coc_tx.flags & BLE_L2CAP_COC_FLAG_TX_DISCARD) {
+        int retry_disconnect;
+
+        retry_disconnect = !(chan->flags & BLE_L2CAP_CHAN_F_DISCONNECTING);
+        ble_hs_unlock();
+        if (retry_disconnect) {
+            (void)ble_l2cap_sig_disconnect(chan);
+        }
+        return BLE_HS_ENOTCONN;
+    }
+    if (chan->flags & BLE_L2CAP_CHAN_F_DISCONNECTING) {
+        ble_hs_unlock();
+        return BLE_HS_ENOTCONN;
+    }
     if (tx->sdus[0]) {
         ble_hs_unlock();
         BLE_HS_LOG(ERROR, "%s rc=%d\n", __func__, BLE_HS_EBUSY);
@@ -806,7 +847,7 @@ ble_l2cap_coc_send(struct ble_l2cap_chan *chan, struct os_mbuf *sdu_tx)
 
 
     /* leave the host locked on purpose when ble_l2cap_coc_continue_tx() */
-    return ble_l2cap_coc_continue_tx(chan);
+    return ble_l2cap_coc_continue_tx(chan, false);
 }
 
 int
