@@ -643,12 +643,28 @@ failed:
         os_mbuf_free_chain(tx->sdus[0]);
     }
     tx->sdus[0] = NULL;
-    if (tx->data_offset > 0 && rc != BLE_HS_ENOTCONN) {
-        ble_l2cap_sig_disconnect_nolock(chan);
+
+    os_mbuf_free_chain(txom);
+    txom = NULL;
+
+    if (tx->data_offset > 0) {
+        tx->flags |= BLE_L2CAP_COC_FLAG_TX_DISCARD;
+        if (rc != BLE_HS_ENOTCONN) {
+            int disc_rc;
+
+            BLE_HS_LOG(INFO,
+                       "CoC TX aborted after %u bytes (rc=%d), disconnecting\n",
+                       (unsigned)tx->data_offset, rc);
+            disc_rc = ble_l2cap_sig_disconnect_nolock(chan);
+            if (disc_rc != 0) {
+                BLE_HS_LOG(ERROR, "CoC disconnect request failed rc=%d\n",
+                           disc_rc);
+            }
+        }
+        rc = BLE_HS_ENOTCONN;
     }
     tx->data_offset = 0;
 
-    os_mbuf_free_chain(txom);
     if (tx->flags & BLE_L2CAP_COC_FLAG_STALLED) {
         tx->flags &= ~BLE_L2CAP_COC_FLAG_STALLED;
         ble_hs_unlock();
@@ -752,8 +768,9 @@ ble_l2cap_coc_recv_ready(struct ble_l2cap_chan *chan, struct os_mbuf *sdu_rx)
 }
 
 /**
- * Transmits a packet over a connection-oriented channel.  This function only
- * consumes the supplied mbuf on success.
+ * Transmits a packet over a connection-oriented channel.
+ * sdu_tx is consumed on 0 and BLE_HS_ESTALLED. Any other return leaves it
+ * owned by the caller. See ble_l2cap_send().
  */
 int
 ble_l2cap_coc_send(struct ble_l2cap_chan *chan, struct os_mbuf *sdu_tx)
@@ -768,6 +785,17 @@ ble_l2cap_coc_send(struct ble_l2cap_chan *chan, struct os_mbuf *sdu_tx)
     }
 
     ble_hs_lock();
+    if (chan->coc_tx.flags & BLE_L2CAP_COC_FLAG_TX_DISCARD) {
+        if (!(chan->flags & BLE_L2CAP_CHAN_F_DISCONNECTING)) {
+            (void)ble_l2cap_sig_disconnect_nolock(chan);
+        }
+        ble_hs_unlock();
+        return BLE_HS_ENOTCONN;
+    }
+    if (chan->flags & BLE_L2CAP_CHAN_F_DISCONNECTING) {
+        ble_hs_unlock();
+        return BLE_HS_ENOTCONN;
+    }
     if (tx->sdus[0]) {
         ble_hs_unlock();
         BLE_HS_LOG(ERROR, "%s rc=%d\n", __func__, BLE_HS_EBUSY);

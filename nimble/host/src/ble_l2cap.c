@@ -333,8 +333,8 @@ ble_l2cap_disconnect(struct ble_l2cap_chan *chan)
 }
 
 /**
- * Transmits a packet over an L2CAP channel.  This function only consumes the
- * supplied mbuf on success.
+ * Transmits a packet over an L2CAP channel.  The mbuf is consumed on success
+ * and on BLE_HS_ESTALLED.  Any other return leaves it owned by the caller.
  */
 int
 ble_l2cap_send(struct ble_l2cap_chan *chan, struct os_mbuf *sdu)
