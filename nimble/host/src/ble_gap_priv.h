@@ -131,17 +131,25 @@ void ble_gap_rx_cte_req_failed(const struct ble_hci_ev_le_subev_cte_req_failed *
 #endif
 
 #if MYNEWT_VAL(BLE_ISO)
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 void ble_gap_rx_cis_disconn(const struct ble_hci_ev_disconn_cmp *ev);
 void ble_gap_rx_cis_estab(const struct ble_hci_ev_le_subev_cis_established *ev);
-void ble_gap_rx_cis_request(const struct ble_hci_ev_le_subev_cis_request *ev);
-void ble_gap_rx_create_big_comp(const struct ble_hci_ev_le_subev_create_big_complete *ev);
-void ble_gap_rx_term_big_comp(const struct ble_hci_ev_le_subev_terminate_big_complete *ev);
-void ble_gap_rx_big_sync_estab(const struct ble_hci_ev_le_subev_big_sync_established *ev);
-void ble_gap_rx_big_sync_lost(const struct ble_hci_ev_le_subev_big_sync_lost *ev);
-void ble_gap_rx_biginfo_adv_rpt(const struct ble_hci_ev_le_subev_biginfo_adv_report *ev);
 #if MYNEWT_VAL(BLE_ISO_CIS_ESTAB_V2)
 void ble_gap_rx_cis_estab_v2(const struct ble_hci_ev_le_subev_cis_established_v2 *ev);
 #endif /* MYNEWT_VAL(BLE_ISO_CIS_ESTAB_V2) */
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
+#if MYNEWT_VAL(BLE_ISO_PERIPHERAL)
+void ble_gap_rx_cis_request(const struct ble_hci_ev_le_subev_cis_request *ev);
+#endif /* MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
+#if MYNEWT_VAL(BLE_ISO_BROADCASTER)
+void ble_gap_rx_create_big_comp(const struct ble_hci_ev_le_subev_create_big_complete *ev);
+void ble_gap_rx_term_big_comp(const struct ble_hci_ev_le_subev_terminate_big_complete *ev);
+#endif /* MYNEWT_VAL(BLE_ISO_BROADCASTER) */
+#if MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER)
+void ble_gap_rx_big_sync_estab(const struct ble_hci_ev_le_subev_big_sync_established *ev);
+void ble_gap_rx_big_sync_lost(const struct ble_hci_ev_le_subev_big_sync_lost *ev);
+#endif /* MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER) */
+void ble_gap_rx_biginfo_adv_rpt(const struct ble_hci_ev_le_subev_biginfo_adv_report *ev);
 #endif /* MYNEWT_VAL(BLE_ISO) */
 
 struct ble_gap_conn_complete
