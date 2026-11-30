@@ -394,10 +394,23 @@ ble_hs_startup_le_set_evmask_tx(void)
          * 0x0000000200000000 LE BIGInfo Advertising Report event
          * 0x0000020000000000 LE CIS Established event [v2]
          */
-        mask |= 0x000000023f000000;
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
+        mask |= 0x0000000001000000;
 #if MYNEWT_VAL(BLE_ISO_CIS_ESTAB_V2)
         mask |= 0x0000020000000000;
 #endif /* MYNEWT_VAL(BLE_ISO_CIS_ESTAB_V2) */
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
+#if MYNEWT_VAL(BLE_ISO_PERIPHERAL)
+        mask |= 0x0000000002000000;
+#endif /* MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
+#if MYNEWT_VAL(BLE_ISO_BROADCASTER)
+        mask |= 0x000000000c000000;
+#endif /* MYNEWT_VAL(BLE_ISO_BROADCASTER) */
+#if MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER)
+        mask |= 0x0000000030000000;
+#endif /* MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER) */
+        /* BIGInfo comes with periodic sync, not only with BIG sync */
+        mask |= 0x0000000200000000;
     }
 #endif /* MYNEWT_VAL(BLE_ISO) */
 

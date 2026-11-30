@@ -4294,6 +4294,7 @@ ble_gap_subrate_req(uint16_t conn_handle, uint16_t subrate_min, uint16_t subrate
 #endif
 
 #if MYNEWT_VAL(BLE_ISO)
+#if MYNEWT_VAL(BLE_ISO_CENTRAL)
 /**
  * Create CIS by Central.
  *
@@ -4308,7 +4309,9 @@ ble_gap_subrate_req(uint16_t conn_handle, uint16_t subrate_min, uint16_t subrate
  */
 int ble_gap_create_cis(uint8_t cis_cnt, const struct ble_hci_le_create_cis_params *params,
                        ble_gap_event_fn *cb, void *cb_arg);
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) */
 
+#if MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 /**
  * Accept CIS request by Peripheral.
  *
@@ -4331,7 +4334,9 @@ int ble_gap_accept_cis_request(uint16_t cis_handle, ble_gap_event_fn *cb, void *
  * @return              0 on success, error code on failure.
  */
 int ble_gap_reject_cis_request(uint16_t cis_handle, uint8_t reason);
+#endif /* MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 /**
  * Disconnect CIS.
  *
@@ -4341,7 +4346,9 @@ int ble_gap_reject_cis_request(uint16_t cis_handle, uint8_t reason);
  * @return              0 on success, error code on failure.
  */
 int ble_gap_iso_disconnect(uint16_t cis_handle, uint8_t reason);
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
+#if MYNEWT_VAL(BLE_ISO_BROADCASTER)
 /**
  * Create BIG Broadcaster.
  *
@@ -4415,7 +4422,9 @@ int ble_gap_create_big_test(uint8_t big_handle, uint8_t adv_handle, uint8_t num_
  * @return              0 on success, error code on failure.
  */
 int ble_gap_terminate_big(uint8_t big_handle, uint8_t reason);
+#endif /* MYNEWT_VAL(BLE_ISO_BROADCASTER) */
 
+#if MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER)
 /**
  * Create BIG Synchronized Receiver.
  *
@@ -4448,6 +4457,7 @@ int ble_gap_big_create_sync(uint8_t big_handle, uint16_t sync_handle,
  * @return              0 on success, error code on failure.
  */
 int ble_gap_big_terminate_sync(uint8_t big_handle);
+#endif /* MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER) */
 #endif /* MYNEWT_VAL(BLE_ISO) */
 
 /**

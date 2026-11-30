@@ -337,8 +337,7 @@ struct ble_gap_slave_state {
 static bssnz_t struct ble_gap_slave_state ble_gap_slave[BLE_ADV_INSTANCES];
 #endif
 
-#if MYNEWT_VAL(BLE_ISO)
-
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 struct ble_gap_cis_state {
     uint16_t handle;
     bool active;
@@ -349,7 +348,9 @@ struct ble_gap_cis_state {
 #if !MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
 static bssnz_t struct ble_gap_cis_state ble_gap_cis[MYNEWT_VAL(BLE_ISO_CIS)];
 #endif
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
+#if MYNEWT_VAL(BLE_ISO_BROADCASTER)
 struct ble_gap_big_brd_state {
     ble_gap_event_fn *cb;
     void *cb_arg;
@@ -358,7 +359,9 @@ struct ble_gap_big_brd_state {
 #if !MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
 static bssnz_t struct ble_gap_big_brd_state ble_gap_big_brd[MYNEWT_VAL(BLE_ISO_BIG)];
 #endif
+#endif /* MYNEWT_VAL(BLE_ISO_BROADCASTER) */
 
+#if MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER)
 struct ble_gap_big_snc_state {
     ble_gap_event_fn *cb;
     void *cb_arg;
@@ -367,7 +370,7 @@ struct ble_gap_big_snc_state {
 #if !MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
 static bssnz_t struct ble_gap_big_snc_state ble_gap_big_snc[MYNEWT_VAL(BLE_ISO_BIG)];
 #endif
-#endif /* MYNEWT_VAL(BLE_ISO) */
+#endif /* MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER) */
 
 #if MYNEWT_VAL(BLE_EXT_ADV)
 static bool ext_adv_legacy_configured = false;
@@ -443,11 +446,15 @@ typedef struct {
 
     bssnz_t struct ble_gap_slave_state _ble_gap_slave[BLE_ADV_INSTANCES];
 
-#if MYNEWT_VAL(BLE_ISO)
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
     bssnz_t struct ble_gap_cis_state _ble_gap_cis[MYNEWT_VAL(BLE_ISO_CIS)];
+#endif
+#if MYNEWT_VAL(BLE_ISO_BROADCASTER)
     bssnz_t struct ble_gap_big_brd_state _ble_gap_big_brd[MYNEWT_VAL(BLE_ISO_BIG)];
+#endif
+#if MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER)
     bssnz_t struct ble_gap_big_snc_state _ble_gap_big_snc[MYNEWT_VAL(BLE_ISO_BIG)];
-#endif /* MYNEWT_VAL(BLE_ISO) */
+#endif
 
     struct ble_gap_hook_list _ble_gap_event_listener_list;
     os_membuf_t *_ble_gap_update_entry_mem;
@@ -506,11 +513,15 @@ static ble_gap_vars_t * ble_gap_vars;
 
 #define ble_gap_slave               (ble_gap_vars->_ble_gap_slave)
 
-#if MYNEWT_VAL(BLE_ISO)
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 #define ble_gap_cis                 (ble_gap_vars->_ble_gap_cis)
+#endif
+#if MYNEWT_VAL(BLE_ISO_BROADCASTER)
 #define ble_gap_big_brd             (ble_gap_vars->_ble_gap_big_brd)
+#endif
+#if MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER)
 #define ble_gap_big_snc             (ble_gap_vars->_ble_gap_big_snc)
-#endif // BLE_ISO
+#endif
 
 #define ble_gap_event_listener_list (ble_gap_vars->_ble_gap_event_listener_list)
 #define ble_gap_update_entry_mem    (ble_gap_vars->_ble_gap_update_entry_mem)
@@ -567,7 +578,7 @@ static int ble_gap_conn_cancel_tx(void);
 static int ble_gap_disc_enable_tx(int enable, int filter_duplicates);
 #endif
 
-#if MYNEWT_VAL(BLE_ISO)
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 static struct ble_gap_cis_state *ble_gap_cis_find(uint16_t handle);
 #endif
 
@@ -2998,6 +3009,7 @@ ble_gap_slave_get_cb(uint8_t instance,
 #endif
 
 #if MYNEWT_VAL(BLE_ISO)
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 void
 ble_gap_rx_cis_disconn(const struct ble_hci_ev_disconn_cmp *ev)
 {
@@ -3084,7 +3096,9 @@ ble_gap_rx_cis_estab(const struct ble_hci_ev_le_subev_cis_established *ev)
         cb(&event, cb_arg);
     }
 }
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
+#if MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 void
 ble_gap_rx_cis_request(const struct ble_hci_ev_le_subev_cis_request *ev)
 {
@@ -3108,7 +3122,9 @@ ble_gap_rx_cis_request(const struct ble_hci_ev_le_subev_cis_request *ev)
         cb(&event, cb_arg);
     }
 }
+#endif /* MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
+#if MYNEWT_VAL(BLE_ISO_BROADCASTER)
 void
 ble_gap_rx_create_big_comp(const struct ble_hci_ev_le_subev_create_big_complete *ev)
 {
@@ -3180,7 +3196,9 @@ ble_gap_rx_term_big_comp(const struct ble_hci_ev_le_subev_terminate_big_complete
         }
     }
 }
+#endif /* MYNEWT_VAL(BLE_ISO_BROADCASTER) */
 
+#if MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER)
 void
 ble_gap_rx_big_sync_estab(const struct ble_hci_ev_le_subev_big_sync_established *ev)
 {
@@ -3250,6 +3268,8 @@ ble_gap_rx_big_sync_lost(const struct ble_hci_ev_le_subev_big_sync_lost *ev)
         }
     }
 }
+
+#endif /* MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER) */
 
 void
 ble_gap_rx_biginfo_adv_rpt(const struct ble_hci_ev_le_subev_biginfo_adv_report *ev)
@@ -13030,6 +13050,7 @@ ble_gap_event_listener_call(struct ble_gap_event *event)
 }
 
 #if MYNEWT_VAL(BLE_ISO)
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 static struct ble_gap_cis_state *
 ble_gap_cis_find(uint16_t handle)
 {
@@ -13056,7 +13077,9 @@ ble_gap_cis_alloc(uint16_t handle)
     }
     return NULL;
 }
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
+#if MYNEWT_VAL(BLE_ISO_CENTRAL)
 int
 ble_gap_create_cis(uint8_t cis_cnt, const struct ble_hci_le_create_cis_params *params,
                    ble_gap_event_fn *cb, void *cb_arg)
@@ -13108,7 +13131,9 @@ ble_gap_create_cis(uint8_t cis_cnt, const struct ble_hci_le_create_cis_params *p
 
     return rc;
 }
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) */
 
+#if MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 int
 ble_gap_accept_cis_request(uint16_t cis_handle, ble_gap_event_fn *cb, void *cb_arg)
 {
@@ -13169,7 +13194,9 @@ ble_gap_reject_cis_request(uint16_t cis_handle, uint8_t reason)
 
     return rc;
 }
+#endif /* MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 int
 ble_gap_iso_disconnect(uint16_t cis_handle, uint8_t reason)
 {
@@ -13193,7 +13220,9 @@ ble_gap_iso_disconnect(uint16_t cis_handle, uint8_t reason)
 
     return rc;
 }
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
+#if MYNEWT_VAL(BLE_ISO_BROADCASTER)
 int
 ble_gap_create_big(uint8_t big_handle, uint8_t adv_handle, uint8_t num_bis,
                    uint32_t sdu_interval, uint16_t max_sdu, uint16_t max_transport_latency,
@@ -13277,7 +13306,9 @@ ble_gap_terminate_big(uint8_t big_handle, uint8_t reason)
 
     return rc;
 }
+#endif /* MYNEWT_VAL(BLE_ISO_BROADCASTER) */
 
+#if MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER)
 int
 ble_gap_big_create_sync(uint8_t big_handle, uint16_t sync_handle,
                         uint8_t encryption, uint8_t broadcast_code[16],
@@ -13328,6 +13359,7 @@ ble_gap_big_terminate_sync(uint8_t big_handle)
 
     return rc;
 }
+#endif /* MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER) */
 #endif /* MYNEWT_VAL(BLE_ISO) */
 
 /*****************************************************************************
@@ -13373,11 +13405,15 @@ ble_gap_init(void)
     memset(&ble_gap_sync, 0, sizeof(ble_gap_sync));
 #endif
 
-#if MYNEWT_VAL(BLE_ISO)
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
     memset(&ble_gap_cis, 0, sizeof(ble_gap_cis));
+#endif
+#if MYNEWT_VAL(BLE_ISO_BROADCASTER)
     memset(&ble_gap_big_brd, 0, sizeof(ble_gap_big_brd));
+#endif
+#if MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER)
     memset(&ble_gap_big_snc, 0, sizeof(ble_gap_big_snc));
-#endif /* MYNEWT_VAL(BLE_ISO) */
+#endif
 
     rc = ble_npl_mutex_init(&preempt_done_mutex);
 

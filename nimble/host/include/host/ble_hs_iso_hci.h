@@ -18,7 +18,9 @@ extern "C" {
 #endif
 
 #if MYNEWT_VAL(BLE_ISO)
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 int ble_hs_hci_iso_disconnect(uint16_t cis_handle, uint8_t reason);
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
 int ble_hs_hci_read_local_supp_codec(uint8_t *rsp_buf, uint8_t rsp_len);
 
@@ -42,6 +44,7 @@ int ble_hs_hci_read_buf_sz_v2(uint16_t *data_len, uint8_t *data_packets,
 int ble_hs_hci_read_iso_tx_sync(uint16_t conn_handle, uint16_t *packet_seq_num,
                                 uint32_t *timestamp, uint32_t *timeoffset);
 
+#if MYNEWT_VAL(BLE_ISO_CENTRAL)
 int ble_hs_hci_set_cig_params(uint8_t cig_id, uint32_t sdu_interval_c_to_p, uint32_t sdu_interval_p_to_c,
                               uint8_t slaves_clock_accuracy, uint8_t packing, uint8_t framing,
                               uint16_t max_transport_latency_c_to_p, uint16_t max_transport_latency_p_to_c,
@@ -59,11 +62,15 @@ int ble_hs_hci_set_cig_params_test(uint8_t cig_id, uint32_t sdu_interval_c_to_p,
 int ble_hs_hci_create_cis(uint8_t cis_cnt, const struct ble_hci_le_create_cis_params *params);
 
 int ble_hs_hci_remove_cig(uint8_t cig_id);
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) */
 
+#if MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 int ble_hs_hci_accept_cis_request(uint16_t cis_handle);
 
 int ble_hs_hci_reject_cis_request(uint16_t cis_handle, uint8_t reason);
+#endif /* MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
+#if MYNEWT_VAL(BLE_ISO_BROADCASTER)
 int ble_hs_hci_create_big(uint8_t big_handle, uint8_t adv_handle, uint8_t num_bis,
                           uint32_t sdu_interval, uint16_t max_sdu,
                           uint16_t max_transport_latency, uint8_t rtn, uint8_t phy,
@@ -79,13 +86,16 @@ int ble_hs_hci_create_big_test(uint8_t big_handle, uint8_t adv_handle, uint8_t n
 #endif /* MYNEWT_VAL(BLE_ISO_TEST) */
 
 int ble_hs_hci_terminate_big(uint8_t big_handle, uint8_t reason);
+#endif /* MYNEWT_VAL(BLE_ISO_BROADCASTER) */
 
+#if MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER)
 int ble_hs_hci_big_create_sync(uint8_t big_handle, uint16_t sync_handle,
                                uint8_t encryption, uint8_t broadcast_code[16],
                                uint8_t mse, uint16_t sync_timeout,
                                uint8_t num_bis, uint8_t *bis_index);
 
 int ble_hs_hci_big_terminate_sync(uint8_t big_handle);
+#endif /* MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER) */
 
 int ble_hs_hci_setup_iso_data_path(uint16_t conn_handle, uint8_t data_path_direction,
                                    uint8_t data_path_id, uint8_t coding_fmt,

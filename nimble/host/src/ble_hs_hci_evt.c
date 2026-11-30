@@ -187,16 +187,24 @@ static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_periodic_adv_subev_resp_rep;
 #endif
 
 #if MYNEWT_VAL(BLE_ISO)
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_cis_estab;
-static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_cis_request;
-static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_create_big_comp;
-static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_term_big_comp;
-static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_big_sync_estab;
-static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_big_sync_lost;
-static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_biginfo_adv_rpt;
 #if MYNEWT_VAL(BLE_ISO_CIS_ESTAB_V2)
 static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_cis_estab_v2;
 #endif /* MYNEWT_VAL(BLE_ISO_CIS_ESTAB_V2) */
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
+#if MYNEWT_VAL(BLE_ISO_PERIPHERAL)
+static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_cis_request;
+#endif /* MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
+#if MYNEWT_VAL(BLE_ISO_BROADCASTER)
+static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_create_big_comp;
+static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_term_big_comp;
+#endif /* MYNEWT_VAL(BLE_ISO_BROADCASTER) */
+#if MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER)
+static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_big_sync_estab;
+static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_big_sync_lost;
+#endif /* MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER) */
+static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_biginfo_adv_rpt;
 #endif /* MYNEWT_VAL(BLE_ISO) */
 #if NIMBLE_BLE_CONNECT
 static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_rd_all_rem_feat;
@@ -339,16 +347,24 @@ static ble_hs_hci_evt_le_fn * const ble_hs_hci_evt_le_dispatch[] = {
     [BLE_HCI_LE_SUBEV_CS_TEST_END_COMPLETE] = ble_hs_hci_evt_le_cs_test_end_complete,
 #endif
 #if MYNEWT_VAL(BLE_ISO)
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
     [BLE_HCI_LE_SUBEV_CIS_ESTABLISHED] = ble_hs_hci_evt_le_cis_estab,
-    [BLE_HCI_LE_SUBEV_CIS_REQUEST] = ble_hs_hci_evt_le_cis_request,
-    [BLE_HCI_LE_SUBEV_CREATE_BIG_COMPLETE] = ble_hs_hci_evt_le_create_big_comp,
-    [BLE_HCI_LE_SUBEV_TERMINATE_BIG_COMPLETE] = ble_hs_hci_evt_le_term_big_comp,
-    [BLE_HCI_LE_SUBEV_BIG_SYNC_ESTABLISHED] = ble_hs_hci_evt_le_big_sync_estab,
-    [BLE_HCI_LE_SUBEV_BIG_SYNC_LOST] = ble_hs_hci_evt_le_big_sync_lost,
-    [BLE_HCI_LE_SUBEV_BIGINFO_ADV_REPORT] = ble_hs_hci_evt_le_biginfo_adv_rpt,
 #if MYNEWT_VAL(BLE_ISO_CIS_ESTAB_V2)
     [BLE_HCI_LE_SUBEV_CIS_ESTABLISHED_V2] = ble_hs_hci_evt_le_cis_estab_v2,
 #endif /* MYNEWT_VAL(BLE_ISO_CIS_ESTAB_V2) */
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
+#if MYNEWT_VAL(BLE_ISO_PERIPHERAL)
+    [BLE_HCI_LE_SUBEV_CIS_REQUEST] = ble_hs_hci_evt_le_cis_request,
+#endif /* MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
+#if MYNEWT_VAL(BLE_ISO_BROADCASTER)
+    [BLE_HCI_LE_SUBEV_CREATE_BIG_COMPLETE] = ble_hs_hci_evt_le_create_big_comp,
+    [BLE_HCI_LE_SUBEV_TERMINATE_BIG_COMPLETE] = ble_hs_hci_evt_le_term_big_comp,
+#endif /* MYNEWT_VAL(BLE_ISO_BROADCASTER) */
+#if MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER)
+    [BLE_HCI_LE_SUBEV_BIG_SYNC_ESTABLISHED] = ble_hs_hci_evt_le_big_sync_estab,
+    [BLE_HCI_LE_SUBEV_BIG_SYNC_LOST] = ble_hs_hci_evt_le_big_sync_lost,
+#endif /* MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER) */
+    [BLE_HCI_LE_SUBEV_BIGINFO_ADV_REPORT] = ble_hs_hci_evt_le_biginfo_adv_rpt,
 #endif /* MYNEWT_VAL(BLE_ISO) */
 #if NIMBLE_BLE_CONNECT
     [BLE_HCI_LE_SUBEV_RD_ALL_REM_FEAT] = ble_hs_hci_evt_le_rd_all_rem_feat,
@@ -471,9 +487,9 @@ ble_hs_hci_evt_le_dispatch_find(uint8_t event_code)
     return ble_hs_hci_evt_le_dispatch[event_code];
 }
 
-#if MYNEWT_VAL(BLE_ISO)
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 static int ble_hs_hci_evt_le_cis_disconn(const struct ble_hci_ev_disconn_cmp *ev);
-#endif /* MYNEWT_VAL(BLE_ISO) */
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
 #if NIMBLE_BLE_CONNECT
 static int
@@ -580,15 +596,15 @@ ble_hs_hci_evt_disconn_complete(uint8_t event_code, const void *data,
     }
 #endif
 
-#if MYNEWT_VAL(BLE_ISO)
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
     if (conn) {
         ble_gap_rx_disconn_complete(ev);
     } else {
         ble_hs_hci_evt_le_cis_disconn(ev);
     }
-#else /* MYNEWT_VAL(BLE_ISO) */
+#else /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
     ble_gap_rx_disconn_complete(ev);
-#endif /* MYNEWT_VAL(BLE_ISO) */
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
     /* The connection termination may have freed up some capacity in the
      * controller for additional ACL data packets.  Wake up any stalled
@@ -1319,6 +1335,7 @@ ble_hs_iso_evt_rx_cb_set(void *cb)
     return 0;
 }
 
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 static int
 ble_hs_hci_evt_le_cis_disconn(const struct ble_hci_ev_disconn_cmp *ev)
 {
@@ -1353,7 +1370,9 @@ ble_hs_hci_evt_le_cis_estab(uint8_t subevent, const void *data, unsigned int len
 
     return 0;
 }
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
+#if MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 static int
 ble_hs_hci_evt_le_cis_request(uint8_t subevent, const void *data, unsigned int len)
 {
@@ -1374,7 +1393,9 @@ ble_hs_hci_evt_le_cis_request(uint8_t subevent, const void *data, unsigned int l
 
     return 0;
 }
+#endif /* MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
+#if MYNEWT_VAL(BLE_ISO_BROADCASTER)
 static int
 ble_hs_hci_evt_le_create_big_comp(uint8_t subevent, const void *data, unsigned int len)
 {
@@ -1422,7 +1443,9 @@ ble_hs_hci_evt_le_term_big_comp(uint8_t subevent, const void *data, unsigned int
 
     return 0;
 }
+#endif /* MYNEWT_VAL(BLE_ISO_BROADCASTER) */
 
+#if MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER)
 static int
 ble_hs_hci_evt_le_big_sync_estab(uint8_t subevent, const void *data, unsigned int len)
 {
@@ -1470,6 +1493,7 @@ ble_hs_hci_evt_le_big_sync_lost(uint8_t subevent, const void *data, unsigned int
 
     return 0;
 }
+#endif /* MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER) */
 
 static int
 ble_hs_hci_evt_le_biginfo_adv_rpt(uint8_t subevent, const void *data, unsigned int len)

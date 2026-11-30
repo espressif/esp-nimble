@@ -14,6 +14,7 @@
 #if MYNEWT_VAL(BLE_ISO)
 #define BLE_HS_ISO_HCI_24_BIT_MAX 0xFFFFFFUL
 
+#if MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 int
 ble_hs_hci_iso_disconnect(uint16_t cis_handle, uint8_t reason)
 {
@@ -26,6 +27,7 @@ ble_hs_hci_iso_disconnect(uint16_t cis_handle, uint8_t reason)
                                         BLE_HCI_OCF_DISCONNECT_CMD),
                              &cmd, sizeof(cmd), NULL, 0);
 }
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) || MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
 int
 ble_hs_hci_read_local_supp_codec(uint8_t *rsp_buf, uint8_t rsp_len)
@@ -193,6 +195,7 @@ ble_hs_hci_read_iso_tx_sync(uint16_t conn_handle, uint16_t *packet_seq_num,
     return 0;
 }
 
+#if MYNEWT_VAL(BLE_ISO_CENTRAL)
 int
 ble_hs_hci_set_cig_params(uint8_t cig_id, uint32_t sdu_interval_c_to_p, uint32_t sdu_interval_p_to_c,
                           uint8_t slaves_clock_accuracy, uint8_t packing, uint8_t framing,
@@ -360,7 +363,9 @@ ble_hs_hci_remove_cig(uint8_t cig_id)
                                         BLE_HCI_OCF_LE_REMOVE_CIG),
                              &cmd, sizeof(cmd), &rsp, sizeof(rsp));
 }
+#endif /* MYNEWT_VAL(BLE_ISO_CENTRAL) */
 
+#if MYNEWT_VAL(BLE_ISO_PERIPHERAL)
 int
 ble_hs_hci_accept_cis_request(uint16_t cis_handle)
 {
@@ -385,7 +390,9 @@ ble_hs_hci_reject_cis_request(uint16_t cis_handle, uint8_t reason)
                                         BLE_HCI_OCF_LE_REJECT_CIS_REQ),
                              &cmd, sizeof(cmd), NULL, 0);
 }
+#endif /* MYNEWT_VAL(BLE_ISO_PERIPHERAL) */
 
+#if MYNEWT_VAL(BLE_ISO_BROADCASTER)
 int
 ble_hs_hci_create_big(uint8_t big_handle, uint8_t adv_handle, uint8_t num_bis,
                       uint32_t sdu_interval, uint16_t max_sdu,
@@ -476,7 +483,9 @@ ble_hs_hci_terminate_big(uint8_t big_handle, uint8_t reason)
                                         BLE_HCI_OCF_LE_TERMINATE_BIG),
                              &cmd, sizeof(cmd), NULL, 0);
 }
+#endif /* MYNEWT_VAL(BLE_ISO_BROADCASTER) */
 
+#if MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER)
 int
 ble_hs_hci_big_create_sync(uint8_t big_handle, uint16_t sync_handle,
                            uint8_t encryption, uint8_t broadcast_code[16],
@@ -522,6 +531,7 @@ ble_hs_hci_big_terminate_sync(uint8_t big_handle)
                                         BLE_HCI_OCF_LE_BIG_TERMINATE_SYNC),
                              &cmd, sizeof(cmd), NULL, 0);
 }
+#endif /* MYNEWT_VAL(BLE_ISO_SYNC_RECEIVER) */
 
 int
 ble_hs_hci_setup_iso_data_path(uint16_t conn_handle, uint8_t data_path_direction,
