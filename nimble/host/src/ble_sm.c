@@ -714,13 +714,18 @@ ble_sm_persist_keys(struct ble_sm_proc *proc)
                             &value_sec);
     ble_store_write_peer_sec(&value_sec);
 
-    value_rpa_rec.peer_addr.type = peer_addr.type;
-    memcpy(value_rpa_rec.peer_addr.val, peer_addr.val, sizeof peer_addr.val);
+    /* Identity-address peers have no RPA. BLE_ADDR_ANY is a wildcard in the
+     * RPA store, so writing it overwrites another peer's record.
+     */
+    if (ble_addr_cmp(&peer_rpa_addr, BLE_ADDR_ANY) != 0) {
+        value_rpa_rec.peer_addr.type = peer_addr.type;
+        memcpy(value_rpa_rec.peer_addr.val, peer_addr.val, sizeof peer_addr.val);
 
-    value_rpa_rec.peer_rpa_addr.type = peer_rpa_addr.type;
-    memcpy(value_rpa_rec.peer_rpa_addr.val, peer_rpa_addr.val, sizeof peer_rpa_addr.val);
+        value_rpa_rec.peer_rpa_addr.type = peer_rpa_addr.type;
+        memcpy(value_rpa_rec.peer_rpa_addr.val, peer_rpa_addr.val, sizeof peer_rpa_addr.val);
 
-    ble_store_write_rpa_rec(&value_rpa_rec);
+        ble_store_write_rpa_rec(&value_rpa_rec);
+    }
     ble_sm_zeroize(&value_sec, sizeof value_sec);
 }
 
