@@ -419,7 +419,7 @@ void
 ble_hs_wakeup_tx(void)
 {
     struct ble_hs_conn *conn;
-    int rc;
+    int rc = 0;
 
     ble_hs_lock();
 
@@ -455,6 +455,13 @@ ble_hs_wakeup_tx(void)
 
 done:
     ble_hs_unlock();
+
+    /* Retry parked CoC SDUs on every wakeup. Gating this on rc == 0 waits
+     * for every ACL queue to drain, and a busy link never does. A retried
+     * SDU queues behind bhc_tx_q. If no mbuf is free and a completion is
+     * still owed, it parks again.
+     */
+    ble_l2cap_coc_resume_tx();
 }
 #endif
 

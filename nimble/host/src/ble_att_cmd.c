@@ -125,7 +125,15 @@ ble_att_tx(uint16_t conn_handle, uint16_t cid, struct os_mbuf *txom)
 
 #if MYNEWT_VAL(BLE_EATT_CHAN_NUM) > 0
     if (ble_hs_cfg.eatt && cid != BLE_L2CAP_CID_ATT) {
-        return ble_eatt_tx(conn_handle, cid, txom);
+        rc = ble_eatt_tx(conn_handle, cid, txom);
+        /* ESTALLED: L2CAP owns the PDU. TX_UNSTALLED retries it. A non-zero
+         * status frees it and is not an ATT error.
+         * EBUSY: parked at the tail. ble_eatt_wakeup_cb retries it directly
+         * and still sees the raw code.
+         * Both are reported as accepted. A later drop is not delivered as
+         * an ATT or GATT error.
+         */
+        return (rc == BLE_HS_ESTALLED || rc == BLE_HS_EBUSY) ? 0 : rc;
     }
 #endif
 

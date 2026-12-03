@@ -544,6 +544,12 @@ ble_hs_hci_evt_disconn_complete(uint8_t event_code, const void *data,
 #endif
             rc = ble_hs_atomic_conn_delete(conn_handle);
             if (rc != 0) {
+#if NIMBLE_BLE_CONNECT
+                /* This return skips the wakeup below. A CoC SDU parked
+                 * because this connection owed a completion still needs it.
+                 */
+                ble_hs_wakeup_tx();
+#endif
                 return rc;
             }
 
@@ -553,6 +559,12 @@ ble_hs_hci_evt_disconn_complete(uint8_t event_code, const void *data,
                 BLE_HS_LOG(INFO, "Adv reattempt failed; rc= %d ", rc);
             }
 
+#if NIMBLE_BLE_CONNECT
+            /* Same wakeup the normal Disconnection Complete path runs.
+             * Returning here used to drop it.
+             */
+            ble_hs_wakeup_tx();
+#endif
             return 0;  // Restart advertising, so don't post disconnect event
 #endif
 	}

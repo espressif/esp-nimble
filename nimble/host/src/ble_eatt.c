@@ -119,6 +119,9 @@ static void ble_eatt_setup_cb(struct ble_npl_event *ev);
 static void ble_eatt_start(uint16_t conn_handle);
 static void ble_gatt_eatt_read_cl_uuid(struct ble_npl_event *ev);
 
+static int ble_eatt_tx_internal(uint16_t conn_handle, uint16_t cid,
+                                struct os_mbuf *txom, int front);
+
 static struct ble_eatt *
 ble_eatt_find_not_busy(uint16_t conn_handle)
 {
@@ -214,14 +217,30 @@ ble_eatt_wakeup_cb(struct ble_npl_event *ev)
         return;
     }
 
-    while ((omp = STAILQ_FIRST(&eatt->eatt_tx_q)) != NULL) {
-        STAILQ_REMOVE_HEAD(&eatt->eatt_tx_q, omp_next);
+    while (1) {
+        /* eatt_tx_q is also mutated by application tasks in
+         * ble_eatt_tx_internal(). Pop under the host lock. The send below
+         * locks on its own, so the lock cannot be held across it.
+         */
+        ble_hs_lock_nested();
+        omp = STAILQ_FIRST(&eatt->eatt_tx_q);
+        if (omp != NULL) {
+            STAILQ_REMOVE_HEAD(&eatt->eatt_tx_q, omp_next);
+        }
+        ble_hs_unlock_nested();
+
+        if (omp == NULL) {
+            break;
+        }
 
         txom = OS_MBUF_PKTHDR_TO_MBUF(omp);
         ble_l2cap_get_chan_info(eatt->chan, &info);
-        rc = ble_eatt_tx(eatt->conn_handle, info.scid, txom);
+        rc = ble_eatt_tx_internal(eatt->conn_handle, info.scid, txom, 1);
 
-        /* Break if channel is stalled or busy - both will reschedule wakeup */
+        /* ESTALLED: L2CAP owns the PDU. COC_TX_UNSTALLED posts wakeup_ev.
+         * EBUSY: the PDU is back at the head. Do not post here; this
+         * callback is the wakeup, and a new post spins the host task.
+         */
         if (rc == BLE_HS_ESTALLED || rc == BLE_HS_EBUSY) {
             break;
         }
@@ -266,10 +285,16 @@ ble_eatt_free(struct ble_eatt *eatt)
                           &eatt->wakeup_ev);
     ble_npl_event_deinit(&eatt->wakeup_ev);
 
+    /* Drain under the host lock. Application tasks insert into eatt_tx_q
+     * in ble_eatt_tx_internal(), and the CoC disconnect path reaches here
+     * with the host lock already held.
+     */
+    ble_hs_lock_nested();
     while ((omp = STAILQ_FIRST(&eatt->eatt_tx_q)) != NULL) {
         STAILQ_REMOVE_HEAD(&eatt->eatt_tx_q, omp_next);
         os_mbuf_free_chain(OS_MBUF_PKTHDR_TO_MBUF(omp));
     }
+    ble_hs_unlock_nested();
 
     SLIST_REMOVE(&g_ble_eatt_list, eatt, ble_eatt, next);
     os_memblock_put(&ble_eatt_conn_pool, eatt);
@@ -627,8 +652,9 @@ ble_eatt_release_chan(uint16_t conn_handle, uint8_t op)
     ble_hs_unlock_nested();
 }
 
-int
-ble_eatt_tx(uint16_t conn_handle, uint16_t cid, struct os_mbuf *txom)
+static int
+ble_eatt_tx_internal(uint16_t conn_handle, uint16_t cid, struct os_mbuf *txom,
+                     int front)
 {
     struct ble_eatt *eatt;
     int rc;
@@ -642,6 +668,21 @@ ble_eatt_tx(uint16_t conn_handle, uint16_t cid, struct os_mbuf *txom)
     }
 
     ble_att_truncate_to_mtu(eatt->chan, txom);
+
+    /* This runs on the calling task, while ble_eatt_wakeup_cb() pops the
+     * same queue on the host task. The lock cannot be held across
+     * ble_l2cap_send(), which locks on its own.
+     */
+    ble_hs_lock_nested();
+    if (!front && !STAILQ_EMPTY(&eatt->eatt_tx_q)) {
+        BLE_EATT_LOG_DEBUG("ble_eatt_tx: Message queued behind parked PDUs");
+        STAILQ_INSERT_TAIL(&eatt->eatt_tx_q, OS_MBUF_PKTHDR(txom), omp_next);
+        ble_hs_unlock_nested();
+        ble_npl_eventq_put(ble_hs_evq_get(), &eatt->wakeup_ev);
+        return BLE_HS_EBUSY;
+    }
+    ble_hs_unlock_nested();
+
     rc = ble_l2cap_send(eatt->chan, txom);
     if (rc == 0) {
         goto done;
@@ -654,8 +695,20 @@ ble_eatt_tx(uint16_t conn_handle, uint16_t cid, struct os_mbuf *txom)
         return rc;
     } else if (rc == BLE_HS_EBUSY) {
         BLE_EATT_LOG_DEBUG("ble_eatt_tx: Message queued");
-        STAILQ_INSERT_HEAD(&eatt->eatt_tx_q, OS_MBUF_PKTHDR(txom), omp_next);
-        ble_npl_eventq_put(ble_hs_evq_get(), &eatt->wakeup_ev);
+        ble_hs_lock_nested();
+        if (front) {
+            STAILQ_INSERT_HEAD(&eatt->eatt_tx_q, OS_MBUF_PKTHDR(txom), omp_next);
+        } else {
+            STAILQ_INSERT_TAIL(&eatt->eatt_tx_q, OS_MBUF_PKTHDR(txom), omp_next);
+        }
+        ble_hs_unlock_nested();
+        /* A retry is already the wakeup callback. Posting again spins the
+         * host task. COC_TX_UNSTALLED posts wakeup_ev when the channel can
+         * take the PDU. A fresh PDU still posts once so the queue drains.
+         */
+        if (!front) {
+            ble_npl_eventq_put(ble_hs_evq_get(), &eatt->wakeup_ev);
+        }
         return rc;
     } else {
         BLE_EATT_LOG_ERROR("eatt: %s, ERROR %d ", __func__, rc);
@@ -669,6 +722,12 @@ done:
 error:
     os_mbuf_free_chain(txom);
     return rc;
+}
+
+int
+ble_eatt_tx(uint16_t conn_handle, uint16_t cid, struct os_mbuf *txom)
+{
+    return ble_eatt_tx_internal(conn_handle, cid, txom, 0);
 }
 
 static void
