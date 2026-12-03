@@ -232,8 +232,11 @@ ble_eatt_wakeup_cb(struct ble_npl_event *ev)
         }
 
         if (rc == BLE_HS_EBUSY) {
+            /* sdus[0] still holds the SDU accepted with ESTALLED. Leave this
+             * PDU parked. COC_TX_UNSTALLED posts wakeup_ev again. Posting it
+             * here runs this handler back to back until the controller moves.
+             */
             STAILQ_INSERT_HEAD(&eatt->eatt_tx_q, OS_MBUF_PKTHDR(txom), omp_next);
-            ble_npl_eventq_put(ble_hs_evq_get(), &eatt->wakeup_ev);
             break;
         }
 

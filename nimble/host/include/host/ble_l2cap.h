@@ -602,11 +602,15 @@ int ble_l2cap_disconnect(struct ble_l2cap_chan *chan);
  * Ownership of @p sdu_tx:
  *     o 0 and BLE_HS_ESTALLED: the stack consumes @p sdu_tx. Do not free it.
  *       BLE_HS_ESTALLED means part or none of the SDU is still waiting for
- *       credits. Wait for BLE_L2CAP_EVENT_COC_TX_UNSTALLED before sending
+ *       credits, or a host buffer while a controller completion is still
+ *       owed. A full controller queue is not this code: that fragment is
+ *       queued and the call returns 0. Wait for
+ *       BLE_L2CAP_EVENT_COC_TX_UNSTALLED before sending
  *       another SDU. The event status says whether that SDU made progress.
  *     o Any other code: the caller still owns @p sdu_tx.
  *
  * Progress on failure:
+ *     o BLE_HS_EINVAL: @p chan or @p sdu_tx is NULL. Nothing was submitted.
  *     o BLE_HS_ENOMEM: nothing from this SDU was submitted. The channel is
  *       still up, and this mbuf may be sent again.
  *     o BLE_HS_EBUSY: another SDU is already outstanding on this channel.

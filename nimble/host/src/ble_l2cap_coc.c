@@ -521,6 +521,28 @@ ble_l2cap_event_coc_unstalled(struct ble_l2cap_chan *chan, int status)
     chan->cb(&event, chan->cb_arg);
 }
 
+/* True when some connection still owes a Number of Completed Packets.
+ * ble_hs_wakeup_tx() retries a parked SDU, and it runs only from that
+ * event or from Disconnection Complete. A fragment in bhc_tx_q is not a
+ * retry by itself: that queue is drained by the same wakeup.
+ */
+static int
+ble_l2cap_coc_tx_can_wait(struct ble_hs_conn *conn)
+{
+    struct ble_hs_conn *c;
+
+    if (conn->bhc_outstanding_pkts > 0) {
+        return 1;
+    }
+
+    for (c = ble_hs_conn_first(); c != NULL; c = SLIST_NEXT(c, bhc_next)) {
+        if (c->bhc_outstanding_pkts > 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* WARNING: this function is called from different task contexts. We expect the
  * host to be locked (ble_hs_lock()) before entering this function! */
 static int
@@ -529,7 +551,7 @@ ble_l2cap_coc_continue_tx(struct ble_l2cap_chan *chan, bool free_on_err)
     struct ble_l2cap_coc_endpoint *tx;
     uint16_t len;
     uint16_t left_to_send;
-    struct os_mbuf *txom;
+    struct os_mbuf *txom = NULL;
     struct ble_hs_conn *conn;
     uint16_t sdu_size_offset;
     int rc;
@@ -557,10 +579,25 @@ ble_l2cap_coc_continue_tx(struct ble_l2cap_chan *chan, bool free_on_err)
         /* Take into account peer MTU */
         len = min(left_to_send, chan->peer_coc_mps);
 
+        conn = ble_hs_conn_find(chan->conn_handle);
+        if (conn == NULL) {
+            rc = BLE_HS_ENOTCONN;
+            goto failed;
+        }
+
+        /* Queue this fragment behind bhc_tx_q. ble_l2cap_tx() does that on
+         * BLE_HS_EAGAIN and returns 0. A later allocation failure stalls
+         * only while some connection still owes a completion; that
+         * completion drains this queue.
+         */
+
         /* Prepare packet */
         txom = ble_hs_mbuf_l2cap_pkt();
         if (!txom) {
             BLE_HS_LOG(DEBUG, "Could not prepare l2cap packet len %d", len);
+            if (ble_l2cap_coc_tx_can_wait(conn)) {
+                goto stalled;
+            }
             rc = BLE_HS_ENOMEM;
             goto failed;
         }
@@ -573,8 +610,11 @@ ble_l2cap_coc_continue_tx(struct ble_l2cap_chan *chan, bool free_on_err)
                        OS_MBUF_PKTLEN(tx->sdus[0]));
             rc = os_mbuf_append(txom, &l, sizeof(uint16_t));
             if (rc) {
-                rc = BLE_HS_ENOMEM;
                 BLE_HS_LOG(DEBUG, "Could not append data rc=%d", rc);
+                if (ble_l2cap_coc_tx_can_wait(conn)) {
+                    goto stalled;
+                }
+                rc = BLE_HS_ENOMEM;
                 goto failed;
             }
         }
@@ -586,27 +626,27 @@ ble_l2cap_coc_continue_tx(struct ble_l2cap_chan *chan, bool free_on_err)
         rc = os_mbuf_appendfrom(txom, tx->sdus[0], tx->data_offset,
                                 len - sdu_size_offset);
         if (rc) {
-            rc = BLE_HS_ENOMEM;
             BLE_HS_LOG(DEBUG, "Could not append data rc=%d", rc);
+            if (ble_l2cap_coc_tx_can_wait(conn)) {
+                goto stalled;
+            }
+            rc = BLE_HS_ENOMEM;
             goto failed;
         }
 
-        conn = ble_hs_conn_find(chan->conn_handle);
-        if (!conn) {
-            rc = BLE_HS_ENOTCONN;
-            BLE_HS_LOG(DEBUG, "Connection does not exist");
-            goto failed;
-        }
         rc = ble_l2cap_tx(conn, chan, txom);
+        txom = NULL;
 
         if (rc) {
-            /* txom is consumed by l2cap */
-            txom = NULL;
+            /* ble_l2cap_tx() consumes txom. EAGAIN is queued and returns 0.
+             * Any other rc goes to failed. data_offset is still the old
+             * value, so stalling here would send those bytes again.
+             */
             goto failed;
-        } else {
-            tx->credits--;
-            tx->data_offset += len - sdu_size_offset;
         }
+
+        tx->credits--;
+        tx->data_offset += len - sdu_size_offset;
 
         BLE_HS_LOG(DEBUG, "Sent %d bytes, credits=%d, to send %d bytes \n",
                    len, tx->credits,
@@ -621,8 +661,13 @@ ble_l2cap_coc_continue_tx(struct ble_l2cap_chan *chan, bool free_on_err)
         }
     }
 
+stalled:
+    /* Partial fragment we failed to queue. The user SDU stays put. */
+    os_mbuf_free_chain(txom);
+    txom = NULL;
+
     if (tx->sdus[0]) {
-        /* Not complete SDU sent, wait for credits */
+        /* Out of credits, or no host mbuf while a completion is still owed. */
         tx->flags |= BLE_L2CAP_COC_FLAG_STALLED;
         ble_hs_unlock();
         return BLE_HS_ESTALLED;
@@ -674,6 +719,67 @@ failed:
     }
 
     return rc;
+}
+
+/* COC_MAX_NUM is the per-connection CID limit. This scan walks every
+ * connection. The channel pool is MAX_CHANS + COC_MAX_NUM, and unused
+ * fixed-channel blocks are CoC channels when fewer links are up than
+ * MAX_CONNECTIONS.
+ */
+#define BLE_L2CAP_COC_RESUME_MAX \
+    (MYNEWT_VAL(BLE_L2CAP_MAX_CHANS) + MYNEWT_VAL(BLE_L2CAP_COC_MAX_NUM))
+
+void
+ble_l2cap_coc_resume_tx(void)
+{
+    struct {
+        uint16_t conn_handle;
+        uint16_t scid;
+    } pending[BLE_L2CAP_COC_RESUME_MAX];
+    struct ble_hs_conn *conn;
+    struct ble_l2cap_chan *chan;
+    int n = 0;
+    int i;
+
+    ble_hs_lock();
+    for (conn = ble_hs_conn_first(); conn != NULL;
+         conn = SLIST_NEXT(conn, bhc_next)) {
+        SLIST_FOREACH(chan, &conn->bhc_channels, next) {
+            if (chan->coc_tx.sdus[0] == NULL || chan->coc_tx.credits == 0) {
+                continue;
+            }
+            if (chan->flags & BLE_L2CAP_CHAN_F_DISCONNECTING) {
+                continue;
+            }
+            if (n >= BLE_L2CAP_COC_RESUME_MAX) {
+                break;
+            }
+            pending[n].conn_handle = chan->conn_handle;
+            pending[n].scid = chan->scid;
+            n++;
+        }
+        if (n >= BLE_L2CAP_COC_RESUME_MAX) {
+            break;
+        }
+    }
+    ble_hs_unlock();
+
+    for (i = 0; i < n; i++) {
+        ble_hs_lock();
+        conn = ble_hs_conn_find(pending[i].conn_handle);
+        chan = conn == NULL ? NULL :
+            ble_hs_conn_chan_find_by_scid(conn, pending[i].scid);
+        if (chan == NULL || chan->coc_tx.sdus[0] == NULL ||
+            chan->coc_tx.credits == 0 ||
+            (chan->flags & BLE_L2CAP_CHAN_F_DISCONNECTING)) {
+            ble_hs_unlock();
+            continue;
+        }
+        /* Unlocks. The SDU was accepted with BLE_HS_ESTALLED, so the stack
+         * owns it and must free it if this attempt fails.
+         */
+        ble_l2cap_coc_continue_tx(chan, true);
+    }
 }
 
 void

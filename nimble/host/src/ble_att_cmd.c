@@ -140,7 +140,13 @@ ble_att_tx(uint16_t conn_handle, uint16_t cid, struct os_mbuf *txom)
 
 #if MYNEWT_VAL(BLE_EATT_CHAN_NUM) > 0
     if (ble_hs_cfg.eatt && cid != BLE_L2CAP_CID_ATT) {
-        return ble_eatt_tx(conn_handle, cid, txom);
+        rc = ble_eatt_tx(conn_handle, cid, txom);
+        /* ESTALLED: L2CAP owns the PDU and finishes it on TX_UNSTALLED.
+         * ble_eatt_tx parks EBUSY itself and returns 0.
+         * ble_eatt_wakeup_cb calls ble_l2cap_send and still sees
+         * the raw codes.
+         */
+        return rc == BLE_HS_ESTALLED ? 0 : rc;
     }
 #endif
 
