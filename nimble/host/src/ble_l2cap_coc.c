@@ -715,36 +715,36 @@ ble_l2cap_coc_recv_ready(struct ble_l2cap_chan *chan, struct os_mbuf *sdu_rx)
 {
     struct ble_hs_conn *conn;
     struct ble_l2cap_chan *c;
+    uint16_t idx;
 
-    if (!sdu_rx) {
+    if (!chan || !sdu_rx) {
         BLE_HS_LOG(ERROR, "%s rc=%d\n", __func__, BLE_HS_EINVAL);
         return BLE_HS_EINVAL;
     }
 
     ble_hs_lock();
 
-    if (chan->coc_rx.sdus[chan->coc_rx.next_sdu_alloc_idx] != NULL) {
-        ble_hs_unlock();
-        BLE_HS_LOG(ERROR, "%s rc=%d\n", __func__, BLE_HS_EBUSY);
-        return BLE_HS_EBUSY;
-    }
-
     conn = ble_hs_conn_find(chan->conn_handle);
-    if (!conn) {
-        BLE_HS_LOG(DEBUG, "Connection does not exist");
+    if (conn == NULL || !ble_hs_conn_chan_exist(conn, chan)) {
         ble_hs_unlock();
         return BLE_HS_ENOTCONN;
     }
 
     c = ble_hs_conn_chan_find_by_scid(conn, chan->scid);
-    if (!c) {
+    if (c == NULL) {
         ble_hs_unlock();
         return BLE_HS_ENOENT;
     }
 
-    chan->coc_rx.sdus[chan->coc_rx.next_sdu_alloc_idx] = sdu_rx;
-    chan->coc_rx.next_sdu_alloc_idx =
-        (chan->coc_rx.next_sdu_alloc_idx + 1) % BLE_L2CAP_SDU_BUFF_CNT;
+    idx = chan->coc_rx.next_sdu_alloc_idx;
+    if (chan->coc_rx.sdus[idx] != NULL) {
+        ble_hs_unlock();
+        BLE_HS_LOG(ERROR, "%s rc=%d\n", __func__, BLE_HS_EBUSY);
+        return BLE_HS_EBUSY;
+    }
+
+    chan->coc_rx.sdus[idx] = sdu_rx;
+    chan->coc_rx.next_sdu_alloc_idx = (idx + 1) % BLE_L2CAP_SDU_BUFF_CNT;
 
     /* We want to back only that much credits which remote side is missing
      * to be able to send complete SDU.
@@ -775,16 +775,30 @@ ble_l2cap_coc_recv_ready(struct ble_l2cap_chan *chan, struct os_mbuf *sdu_rx)
 int
 ble_l2cap_coc_send(struct ble_l2cap_chan *chan, struct os_mbuf *sdu_tx)
 {
+    struct ble_hs_conn *conn;
     struct ble_l2cap_coc_endpoint *tx;
 
+    if (chan == NULL || sdu_tx == NULL) {
+        BLE_HS_LOG(ERROR, "%s rc=%d\n", __func__, BLE_HS_EINVAL);
+        return BLE_HS_EINVAL;
+    }
+
+    /* Disconnect on the host task may already have freed chan. Reject that
+     * under the host lock before writing coc_tx. These early errors do not
+     * consume sdu_tx. */
+    ble_hs_lock();
+    conn = ble_hs_conn_find(chan->conn_handle);
+    if (conn == NULL || !ble_hs_conn_chan_exist(conn, chan)) {
+        ble_hs_unlock();
+        return BLE_HS_ENOTCONN;
+    }
 
     tx = &chan->coc_tx;
-
     if (OS_MBUF_PKTLEN(sdu_tx) > tx->mtu) {
+        ble_hs_unlock();
         return BLE_HS_EBADDATA;
     }
 
-    ble_hs_lock();
     if (chan->coc_tx.flags & BLE_L2CAP_COC_FLAG_TX_DISCARD) {
         if (!(chan->flags & BLE_L2CAP_CHAN_F_DISCONNECTING)) {
             (void)ble_l2cap_sig_disconnect_nolock(chan);

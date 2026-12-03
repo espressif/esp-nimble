@@ -124,7 +124,9 @@ tester_l2cap_coc_recv(struct ble_l2cap_chan *chan, struct os_mbuf *sdu)
         sdu = os_mbuf_get_pkthdr(&sdu_os_mbuf_pool, 0);
         assert(sdu != NULL);
 
-        ble_l2cap_recv_ready(chan, sdu);
+        if (ble_l2cap_recv_ready(chan, sdu) != 0) {
+            os_mbuf_free_chain(sdu);
+        }
     }
 }
 
@@ -245,7 +247,9 @@ accept_cb(uint16_t conn_handle, uint16_t peer_mtu,
         return BLE_HS_ENOMEM;
     }
 
-    ble_l2cap_recv_ready(chan, sdu_rx);
+    if (ble_l2cap_recv_ready(chan, sdu_rx) != 0) {
+        os_mbuf_free_chain(sdu_rx);
+    }
 
     return 0;
 }
@@ -644,6 +648,7 @@ credits(const void *cmd, uint16_t cmd_len,
 
     rc = ble_l2cap_recv_ready(chan->chan, sdu);
     if (rc != 0) {
+        os_mbuf_free_chain(sdu);
         return BTP_STATUS_FAILED;
     }
 

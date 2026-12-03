@@ -634,6 +634,7 @@ int ble_l2cap_send(struct ble_l2cap_chan *chan, struct os_mbuf *sdu_tx);
  *
  * @param chan          Pointer to the L2CAP channel structure to check.
  * @param sdu_rx        Pointer to the os_mbuf structure to receive the incoming SDU.
+ *                      On any non-zero return the caller still owns @p sdu_rx.
  *
  * @return              0 if the channel is ready to receive an SDU;
  *                      A non-zero value on failure.
