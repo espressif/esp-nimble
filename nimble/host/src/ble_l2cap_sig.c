@@ -2115,6 +2115,11 @@ ble_l2cap_sig_disconnect(struct ble_l2cap_chan *chan)
     uint8_t id;
     int rc;
 
+    if (chan == NULL) {
+        BLE_HS_LOG(ERROR, "%s rc=%d\n", __func__, BLE_HS_EINVAL);
+        return BLE_HS_EINVAL;
+    }
+
     ble_hs_lock();
     conn_handle = chan->conn_handle;
     conn = ble_hs_conn_find(conn_handle);
