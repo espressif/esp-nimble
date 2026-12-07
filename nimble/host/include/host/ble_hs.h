@@ -56,7 +56,7 @@ extern "C" {
 /** Connection handle not present */
 #define BLE_HS_CONN_HANDLE_NONE     0xffff
 
-#define BLE_HS_CTRL_DATA_HDR_SZ     0x4
+#define BLE_HS_CTRL_DATA_HDR_SZ     0x8
 
 /**
  * @brief Bluetooth Host Error Code

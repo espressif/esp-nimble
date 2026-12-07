@@ -13164,6 +13164,22 @@ int ble_gap_config_ext_scan_adi_filter(uint8_t enable, uint8_t did_filter, uint8
 		           &vs_cmd, sid_cnt * sizeof(struct ble_gap_adi_filter_entry *) + 3, NULL, 0);
 }
 #endif // MYNEWT_VAL(BLE_SCAN_ALLOW_ENH_ADI_FILTER)
+
+#if MYNEWT_VAL(BLE_VS_LINK_QUALITY)
+int
+ble_gap_get_link_quality(uint16_t conn_handle, uint8_t clear,
+                         struct bt_hci_vs_ble_get_conn_link_quality_rsp *link_quality)
+{
+    struct bt_hci_vs_ble_get_conn_link_quality_cp cmd;
+
+    cmd.handle = htole16(conn_handle);
+    cmd.clear = clear;
+
+    return ble_hs_hci_send_vs_cmd(
+        MYNEWT_VAL(BLE_HCI_VS_OCF_OFFSET) + ESP_BT_VS_GET_CONN_LINK_QUALITY_OCF,
+        &cmd, sizeof(cmd), link_quality, sizeof(*link_quality));
+}
+#endif // MYNEWT_VAL(BLE_VS_LINK_QUALITY)
 #endif
 
 #if MYNEWT_VAL(BLE_UTIL_API)
