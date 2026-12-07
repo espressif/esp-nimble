@@ -9,6 +9,10 @@
 
 #include <stdbool.h>
 
+#if MYNEWT_VAL(BLE_HCI_VS) && CONFIG_BT_CONTROLLER_ENABLED
+#include "esp_bt_vs.h"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -319,6 +323,18 @@ struct ble_gap_adi_filter_entry {
 int ble_gap_config_ext_scan_adi_filter(uint8_t enable, uint8_t did_filter, uint8_t sid_cnt, struct ble_gap_adi_filter_entry *filter_list[]);
 #endif // MYNEWT_VAL(BLE_SCAN_ALLOW_ENH_ADI_FILTER)
 
+#if MYNEWT_VAL(BLE_VS_LINK_QUALITY)
+/**
+ * This API is used to get the private link quality of the specified connection.
+ * 
+ * @param conn_handle      Connection handle
+ * @param clear            Clear the link quality statistics
+ * @param link_quality     Link quality statistics
+ * @return int             0 on success; nonzero on failure.
+ */
+int ble_gap_get_link_quality(uint16_t conn_handle, uint8_t clear,
+                             struct bt_hci_vs_ble_get_conn_link_quality_rsp *link_quality);
+#endif // MYNEWT_VAL(BLE_VS_LINK_QUALITY)
 #endif
 
 /**
