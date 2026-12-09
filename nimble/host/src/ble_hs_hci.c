@@ -34,6 +34,10 @@
 #endif // (BT_HCI_LOG_INCLUDED == TRUE)
 #define BLE_HCI_CMD_TIMEOUT_MS  2000
 
+#if MYNEWT_VAL(BLE_FLUSHABLE_ACL)
+static uint8_t ble_hs_hci_acl_flushable_supported;
+#endif
+
 #ifndef MIN
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
 #endif
@@ -917,6 +921,55 @@ ble_hs_hci_acl_hdr_prepend(struct os_mbuf *om, uint16_t handle,
     return om;
 }
 
+#if MYNEWT_VAL(BLE_FLUSHABLE_ACL)
+static bool
+ble_hs_hci_acl_flushable_supported_by_ctlr(uint8_t conn_flags)
+{
+    return ble_hs_hci_acl_flushable_supported &&
+           (conn_flags & BLE_HS_CONN_F_ACL_FLUSHABLE) != 0;
+}
+
+/*
+ * Only ATT commands and notifications on the ATT fixed channel may be marked
+ * as automatically flushable data; every other PDU shall be reliably sent and
+ * not flushed (Core v6.2 Vol 3 Part G, 5.2.2; Vol 3 Part A, 7.12).
+ *
+ * At this point the mbuf chain starts with the 4-octet L2CAP basic header
+ * (Length, CID) that ble_l2cap_prepend_hdr() added, followed by the ATT PDU
+ * (Core v6.2 Vol 3 Part A, 3.1). os_mbuf_copydata() walks the chain, so a
+ * first mbuf shorter than the header plus opcode is handled; when fewer than
+ * 5 octets are available the PDU cannot be an ATT command or notification.
+ *
+ * ATT command flag (Core v6.2 Vol 3 Part F, 3.3.1): bit 6 of the opcode marks
+ * commands, i.e. Write Command (0x52) and Signed Write Command (0xD2).
+ * Notifications carry no command flag: Handle Value Notification (0x1B) and
+ * Multiple Handle Value Notification (0x23).
+ */
+static bool
+ble_hs_hci_acl_pdu_flushable(const struct os_mbuf *om)
+{
+    uint8_t hdr[BLE_L2CAP_HDR_SZ + 1];
+    uint8_t opcode;
+
+    if (os_mbuf_copydata(om, 0, sizeof(hdr), hdr) != 0) {
+        return false;
+    }
+
+    if (get_le16(hdr + 2) != BLE_L2CAP_CID_ATT) {
+        return false;
+    }
+
+    opcode = hdr[BLE_L2CAP_HDR_SZ];
+
+    if ((opcode & 0x40) != 0) {
+        return true;
+    }
+
+    return opcode == BLE_ATT_OP_NOTIFY_REQ ||
+           opcode == BLE_ATT_OP_NOTIFY_MULTI_REQ;
+}
+#endif
+
 int
 ble_hs_hci_acl_tx_now(struct ble_hs_conn *conn, struct os_mbuf **om)
 {
@@ -931,11 +984,21 @@ ble_hs_hci_acl_tx_now(struct ble_hs_conn *conn, struct os_mbuf **om)
     *om = NULL;
 
     if (!(conn->bhc_flags & BLE_HS_CONN_F_TX_FRAG)) {
-        /* The first fragment uses the first-non-flush packet boundary value.
+        /* The first fragment uses the first-non-flush packet boundary value
+         * unless Flushable ACL is enabled for this connection.
          * After sending the first fragment, pb gets set appropriately for all
          * subsequent fragments in this packet.
          */
+#if MYNEWT_VAL(BLE_FLUSHABLE_ACL)
+        if (ble_hs_hci_acl_flushable_supported_by_ctlr(conn->bhc_flags) &&
+            ble_hs_hci_acl_pdu_flushable(txom)) {
+            pb = BLE_HCI_PB_FIRST_FLUSH;
+        } else {
+            pb = BLE_HCI_PB_FIRST_NON_FLUSH;
+        }
+#else
         pb = BLE_HCI_PB_FIRST_NON_FLUSH;
+#endif
     } else {
         pb = BLE_HCI_PB_MIDDLE;
     }
@@ -1066,6 +1129,14 @@ ble_hs_hci_set_hci_supported_cmd(struct ble_hs_hci_sup_cmd sup_cmd)
 {
     l_ble_hs_hci_sup_cmd = sup_cmd;
 }
+
+#if MYNEWT_VAL(BLE_FLUSHABLE_ACL)
+void
+ble_hs_hci_set_acl_flushable_supported(uint8_t supported)
+{
+    ble_hs_hci_acl_flushable_supported = supported;
+}
+#endif
 
 struct ble_hs_hci_sup_cmd
 ble_hs_hci_get_hci_supported_cmd(void)

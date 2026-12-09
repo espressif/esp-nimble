@@ -39,6 +39,9 @@ typedef uint8_t ble_hs_conn_flags_t;
 #define BLE_HS_CONN_F_TX_FRAG       0x04 /* Cur ACL packet partially txed. */
 #define BLE_HS_CONN_F_CONN_FAIL_POSTED 0x08
 #define BLE_HS_CONN_F_INDICATE_TEARDOWN 0x10
+#if MYNEWT_VAL(BLE_FLUSHABLE_ACL)
+#define BLE_HS_CONN_F_ACL_FLUSHABLE 0x20 /* Mark ACL start fragments flushable. */
+#endif
 
 #if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
 #include "host/ble_gap.h"
