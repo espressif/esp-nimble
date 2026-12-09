@@ -638,12 +638,28 @@ ble_hs_hci_cmd_tx_no_rsp(uint16_t opcode, const void *cmd, uint8_t cmd_len)
     return rc;
 }
 
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+static int
+ble_hs_hci_cmd_tx_common(uint16_t opcode, const void *cmd, uint8_t cmd_len,
+                         void *rsp, uint8_t rsp_len, uint8_t *out_rsp_len)
+#else
 int
 ble_hs_hci_cmd_tx(uint16_t opcode, const void *cmd, uint8_t cmd_len,
                   void *rsp, uint8_t rsp_len)
+#endif
 {
     struct ble_hs_hci_ack ack;
     int rc;
+
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+    if (rsp_len != 0 && rsp == NULL) {
+        return BLE_HS_EINVAL;
+    }
+
+    if (out_rsp_len != NULL) {
+        *out_rsp_len = 0;
+    }
+#endif
 
     rc = ble_hs_hci_lock();
     if (rc != 0) {
@@ -675,6 +691,15 @@ ble_hs_hci_cmd_tx(uint16_t opcode, const void *cmd, uint8_t cmd_len,
 
     rc = ack.bha_status;
 
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+    if (out_rsp_len != NULL) {
+        if (rc == 0) {
+            *out_rsp_len = ack.bha_params_len;
+        }
+        goto done;
+    }
+#endif
+
     /* on success we should always get full response */
     if (!rc && (ack.bha_params_len != rsp_len)) {
         BLE_HS_LOG(ERROR, "Received status %d \n", rc);
@@ -698,6 +723,27 @@ done:
 #endif
     return rc;
 }
+
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+int
+ble_hs_hci_cmd_tx(uint16_t opcode, const void *cmd, uint8_t cmd_len,
+                  void *rsp, uint8_t rsp_len)
+{
+    return ble_hs_hci_cmd_tx_common(opcode, cmd, cmd_len, rsp, rsp_len, NULL);
+}
+
+int
+ble_hs_hci_cmd_tx_var(uint16_t opcode, const void *cmd, uint8_t cmd_len,
+                      void *rsp, uint8_t rsp_max_len, uint8_t *out_rsp_len)
+{
+    if (out_rsp_len == NULL) {
+        return BLE_HS_EINVAL;
+    }
+
+    return ble_hs_hci_cmd_tx_common(opcode, cmd, cmd_len, rsp, rsp_max_len,
+                                    out_rsp_len);
+}
+#endif
 
 #if MYNEWT_VAL(BLE_HCI_VS)
 int

@@ -124,6 +124,9 @@ struct ble_hs_conn {
     ble_addr_t bhc_peer_rpa_addr;
 
     uint16_t bhc_itvl;
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+    uint16_t bhc_itvl_125us;
+#endif
     uint16_t bhc_latency;
     uint16_t bhc_supervision_timeout;
     uint16_t bhc_max_tx_octets;

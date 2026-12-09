@@ -629,6 +629,9 @@ bt_conn_get_info(struct ble_hs_conn *conn,
 
 	desc->conn_handle = conn->bhc_handle;
 	desc->conn_itvl = conn->bhc_itvl;
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+	desc->conn_itvl_125us = conn->bhc_itvl_125us;
+#endif
 	desc->conn_latency = conn->bhc_latency;
 	desc->supervision_timeout = conn->bhc_supervision_timeout;
 	desc->master_clock_accuracy = conn->bhc_master_clock_accuracy;

@@ -734,6 +734,9 @@ ble_gap_fill_conn_desc(struct ble_hs_conn *conn,
 
     desc->conn_handle = conn->bhc_handle;
     desc->conn_itvl = conn->bhc_itvl;
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+    desc->conn_itvl_125us = conn->bhc_itvl_125us;
+#endif
     desc->conn_latency = conn->bhc_latency;
     desc->supervision_timeout = conn->bhc_supervision_timeout;
     desc->master_clock_accuracy = conn->bhc_master_clock_accuracy;
@@ -2915,6 +2918,9 @@ ble_gap_rx_update_complete(const struct ble_hci_ev_le_subev_conn_upd_complete *e
         case 0:
             /* Connection successfully updated. */
             conn->bhc_itvl = le16toh(ev->conn_itvl);
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+            conn->bhc_itvl_125us = conn->bhc_itvl * 10;
+#endif
             conn->bhc_latency = le16toh(ev->conn_latency);
             conn->bhc_supervision_timeout = le16toh(ev->supervision_timeout);
             break;
@@ -3518,6 +3524,57 @@ ble_gap_rx_utp_receive(const struct ble_hci_ev_le_subev_utp_receive *ev, uint8_t
     event.utp_receive.data = data_ptr;
 
     ble_gap_event_listener_call(&event);
+}
+#endif
+
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+void
+ble_gap_rx_connection_rate_change(const struct ble_hci_ev_le_subev_connection_rate_change *ev)
+{
+    struct ble_gap_event event;
+    struct ble_hs_conn *conn;
+    uint16_t conn_handle;
+
+    if (ev == NULL) {
+        return;
+    }
+
+    conn_handle = le16toh(ev->conn_handle);
+
+    memset(&event, 0, sizeof(event));
+    event.type = BLE_GAP_EVENT_CONNECTION_RATE_CHANGE;
+    event.connection_rate_change.status = ev->status;
+    event.connection_rate_change.conn_handle = conn_handle;
+    event.connection_rate_change.conn_itvl = le16toh(ev->conn_itvl);
+    event.connection_rate_change.subrate_factor = le16toh(ev->subrate_factor);
+    event.connection_rate_change.periph_latency = le16toh(ev->periph_latency);
+    event.connection_rate_change.cont_num = le16toh(ev->cont_num);
+    event.connection_rate_change.supervision_tmo = le16toh(ev->supervision_tmo);
+
+    if (ev->status == 0) {
+        ble_hs_lock();
+        conn = ble_hs_conn_find(conn_handle);
+        if (conn != NULL) {
+            conn->bhc_itvl_125us =
+                event.connection_rate_change.conn_itvl;
+            /* Legacy descriptors use 1.25 ms units; round up while retaining
+             * the exact SCI value separately.
+             */
+            conn->bhc_itvl =
+                (event.connection_rate_change.conn_itvl + 9) / 10;
+            conn->bhc_latency = event.connection_rate_change.periph_latency;
+            conn->bhc_supervision_timeout =
+                event.connection_rate_change.supervision_tmo;
+        }
+        ble_hs_unlock();
+    }
+
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+    ble_gap_notify_conn_event(conn_handle, &event);
+#else
+    ble_gap_event_listener_call(&event);
+    ble_gap_call_conn_event_cb(&event, conn_handle);
+#endif
 }
 #endif
 
@@ -4535,6 +4592,9 @@ ble_gap_rx_conn_complete(struct ble_gap_conn_complete *evt, uint8_t instance)
     }
 
     conn->bhc_itvl = evt->conn_itvl;
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+    conn->bhc_itvl_125us = conn->bhc_itvl * 10;
+#endif
     conn->bhc_latency = evt->conn_latency;
     conn->bhc_supervision_timeout = evt->supervision_timeout;
     conn->bhc_master_clock_accuracy = evt->master_clk_acc;
@@ -9537,7 +9597,11 @@ ble_gap_check_conn_params(uint8_t phy, const struct ble_gap_conn_params *params)
         return BLE_ERR_INV_HCI_CMD_PARMS;
     }
 
-    /* Check connection event length */
+    /* Generic connection procedures only require Min_CE_Length <= Max_CE_Length.
+     * The tighter 6.2 SCI-specific bounds are Controller-mandated per spec
+     * and are left to the Controller's Command Status/Complete (see
+     * ble_gap_connection_rate_request()), not re-checked here.
+     */
     if (params->min_ce_len > params->max_ce_len) {
         return BLE_ERR_INV_HCI_CMD_PARMS;
     }
@@ -13938,7 +14002,7 @@ ble_gap_utp_send(uint8_t len, const uint8_t *data)
 }
 #endif
 
-#if MYNEWT_VAL(BLE_FLUSHABLE_ACL)
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS) || MYNEWT_VAL(BLE_FLUSHABLE_ACL)
 static int
 ble_gap_conn_handle_validate(uint16_t conn_handle)
 {
@@ -13954,7 +14018,145 @@ ble_gap_conn_handle_validate(uint16_t conn_handle)
 
     return conn == NULL ? BLE_HS_ENOTCONN : 0;
 }
+#endif
 
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+
+int
+ble_gap_connection_rate_request(uint16_t conn_handle,
+                                const struct ble_gap_conn_rate_params *params)
+{
+    struct ble_hci_le_connection_rate_request_cp cmd;
+    int rc;
+
+    if (!ble_hs_is_enabled()) {
+        return BLE_HS_EDISABLED;
+    }
+
+    if (params == NULL) {
+        return BLE_HS_EINVAL;
+    }
+
+    /* Per Core v6.2 Vol 4, Part E, 7.8.154, every error condition on this
+     * command's parameters is marked "MC": the Controller shall return the
+     * specified error code and not execute the command. Several of those
+     * conditions (procedure collisions, controller-supported interval
+     * ranges, local/remote feature negotiation) can't be known host-side
+     * at all, so don't duplicate the arithmetic ones either - send the
+     * command and let the real status come back via Command Status,
+     * matching ble_gap_subrate_req()'s handling of the sibling command. */
+    rc = ble_gap_conn_handle_validate(conn_handle);
+    if (rc != 0) {
+        return rc;
+    }
+
+    cmd.conn_handle = htole16(conn_handle);
+    cmd.conn_itvl_min = htole16(params->conn_itvl_min);
+    cmd.conn_itvl_max = htole16(params->conn_itvl_max);
+    cmd.subrate_min = htole16(params->subrate_min);
+    cmd.subrate_max = htole16(params->subrate_max);
+    cmd.max_latency = htole16(params->max_latency);
+    cmd.cont_num = htole16(params->cont_num);
+    cmd.supervision_tmo = htole16(params->supervision_tmo);
+    cmd.min_ce_len = htole16(params->min_ce_len);
+    cmd.max_ce_len = htole16(params->max_ce_len);
+
+    return ble_hs_hci_cmd_tx(BLE_HCI_OP(BLE_HCI_OGF_LE,
+                             BLE_HCI_OCF_LE_CONNECTION_RATE_REQUEST),
+                             &cmd, sizeof(cmd), NULL, 0);
+}
+
+int
+ble_gap_set_default_rate_params(const struct ble_gap_conn_rate_params *params)
+{
+    struct ble_hci_le_set_default_rate_params_cp cmd;
+
+    if (!ble_hs_is_enabled()) {
+        return BLE_HS_EDISABLED;
+    }
+
+    if (params == NULL) {
+        return BLE_HS_EINVAL;
+    }
+
+    /* See ble_gap_connection_rate_request() above: the parameter checks for
+     * this command are all Controller-mandated ("MC") per Core v6.2 Vol 4,
+     * Part E, 7.8.155 - let the Controller's Command Complete status report
+     * the real error instead of duplicating its checks host-side. */
+    cmd.conn_itvl_min = htole16(params->conn_itvl_min);
+    cmd.conn_itvl_max = htole16(params->conn_itvl_max);
+    cmd.subrate_min = htole16(params->subrate_min);
+    cmd.subrate_max = htole16(params->subrate_max);
+    cmd.max_latency = htole16(params->max_latency);
+    cmd.cont_num = htole16(params->cont_num);
+    cmd.supervision_tmo = htole16(params->supervision_tmo);
+    cmd.min_ce_len = htole16(params->min_ce_len);
+    cmd.max_ce_len = htole16(params->max_ce_len);
+
+    return ble_hs_hci_cmd_tx(BLE_HCI_OP(BLE_HCI_OGF_LE,
+                             BLE_HCI_OCF_LE_SET_DEFAULT_RATE_PARAMETERS),
+                             &cmd, sizeof(cmd), NULL, 0);
+}
+
+int
+ble_gap_read_min_supported_conn_itvl(struct ble_gap_rd_min_supp_conn_itvl_rsp *rsp)
+{
+    uint8_t buf[sizeof(struct ble_hci_le_rd_min_supp_conn_itvl_rp) +
+                BLE_HCI_LE_MAX_CONN_ITVL_GROUPS *
+                sizeof(struct ble_hci_le_min_conn_itvl_group)];
+    struct ble_hci_le_rd_min_supp_conn_itvl_rp *rp =
+        (struct ble_hci_le_rd_min_supp_conn_itvl_rp *)buf;
+    struct ble_hci_le_min_conn_itvl_group *groups;
+    size_t expected_len;
+    uint8_t rsp_len;
+    uint8_t i;
+    int rc;
+
+    if (!ble_hs_is_enabled()) {
+        return BLE_HS_EDISABLED;
+    }
+
+    if (rsp == NULL) {
+        return BLE_HS_EINVAL;
+    }
+
+    memset(buf, 0, sizeof(buf));
+    memset(rsp, 0, sizeof(*rsp));
+
+    rc = ble_hs_hci_cmd_tx_var(BLE_HCI_OP(BLE_HCI_OGF_LE,
+                                 BLE_HCI_OCF_LE_RD_MIN_SUPP_CONN_ITVL),
+                               NULL, 0, buf, sizeof(buf), &rsp_len);
+    if (rc != 0) {
+        return rc;
+    }
+
+    if (rsp_len < sizeof(*rp) ||
+        rp->num_groups > BLE_GAP_CONN_RATE_MAX_ITVL_GROUPS) {
+        return BLE_HS_ECONTROLLER;
+    }
+
+    expected_len = sizeof(*rp) +
+                   rp->num_groups *
+                   sizeof(struct ble_hci_le_min_conn_itvl_group);
+    if (rsp_len != expected_len) {
+        return BLE_HS_ECONTROLLER;
+    }
+
+    rsp->min_supp_conn_itvl = rp->min_supp_conn_itvl;
+    rsp->num_groups = rp->num_groups;
+
+    groups = (struct ble_hci_le_min_conn_itvl_group *)(buf + sizeof(*rp));
+    for (i = 0; i < rsp->num_groups; i++) {
+        rsp->groups[i].min_125us = le16toh(groups[i].min_125us);
+        rsp->groups[i].max_125us = le16toh(groups[i].max_125us);
+        rsp->groups[i].stride_125us = le16toh(groups[i].stride_125us);
+    }
+
+    return 0;
+}
+#endif
+
+#if MYNEWT_VAL(BLE_FLUSHABLE_ACL)
 int
 ble_gap_set_acl_flushable(uint16_t conn_handle, uint8_t enable)
 {

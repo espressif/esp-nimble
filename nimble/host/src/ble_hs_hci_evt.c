@@ -212,6 +212,9 @@ static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_frame_space_update;
 #if MYNEWT_VAL(BLE_UTP_OTA)
 static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_utp_receive;
 #endif
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+static ble_hs_hci_evt_le_fn ble_hs_hci_evt_le_connection_rate_change;
+#endif
 #if MYNEWT_VAL(BLE_MONITOR_ADV)
 static ble_hs_hci_evt_le_fn ble_hci_ev_le_subev_monitor_adv_report;
 #endif
@@ -374,6 +377,9 @@ static ble_hs_hci_evt_le_fn * const ble_hs_hci_evt_le_dispatch[] = {
 #endif
 #if MYNEWT_VAL(BLE_UTP_OTA)
     [BLE_HCI_LE_SUBEV_UTP_RECEIVE] = ble_hs_hci_evt_le_utp_receive,
+#endif
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+    [BLE_HCI_LE_SUBEV_CONNECTION_RATE_CHANGE] = ble_hs_hci_evt_le_connection_rate_change,
 #endif
 };
 
@@ -2210,6 +2216,22 @@ ble_hs_hci_evt_le_utp_receive(uint8_t subevent, const void *data, unsigned int l
         return BLE_HS_EBADDATA;
     }
     ble_gap_rx_utp_receive(data, (uint8_t)len);
+    return 0;
+}
+#endif
+
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+static int
+ble_hs_hci_evt_le_connection_rate_change(uint8_t subevent, const void *data,
+                                         unsigned int len)
+{
+    const struct ble_hci_ev_le_subev_connection_rate_change *ev = data;
+
+    if (len != sizeof(*ev)) {
+        return BLE_HS_EBADDATA;
+    }
+
+    ble_gap_rx_connection_rate_change(ev);
     return 0;
 }
 #endif
