@@ -96,6 +96,25 @@ struct ble_hci_cb_set_event_mask_cp {
 
 #define BLE_HCI_OCF_CB_RESET                (0x0003)
 
+/* Automatic Flush Timeout (used by LE Flushable ACL Data, Core 6.2) */
+#define BLE_HCI_OCF_CB_RD_AUTO_FLUSH_TMO    (0x0027)
+struct ble_hci_cb_rd_auto_flush_tmo_cp {
+    uint16_t conn_handle;
+} __attribute__((packed));
+struct ble_hci_cb_rd_auto_flush_tmo_rp {
+    uint16_t conn_handle;
+    uint16_t flush_timeout;
+} __attribute__((packed));
+
+#define BLE_HCI_OCF_CB_WR_AUTO_FLUSH_TMO    (0x0028)
+struct ble_hci_cb_wr_auto_flush_tmo_cp {
+    uint16_t conn_handle;
+    uint16_t flush_timeout;
+} __attribute__((packed));
+struct ble_hci_cb_wr_auto_flush_tmo_rp {
+    uint16_t conn_handle;
+} __attribute__((packed));
+
 #define BLE_HCI_OCF_CB_READ_TX_PWR          (0x002D)
 struct ble_hci_cb_read_tx_pwr_cp {
     uint16_t conn_handle;

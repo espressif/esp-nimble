@@ -109,6 +109,9 @@ uint64_t ble_hs_hci_get_le_supported_feat(void);
 void ble_hs_hci_set_hci_version(uint8_t hci_version);
 uint8_t ble_hs_hci_get_hci_version(void);
 void ble_hs_hci_set_hci_supported_cmd(struct ble_hs_hci_sup_cmd sup_cmd);
+#if MYNEWT_VAL(BLE_FLUSHABLE_ACL)
+void ble_hs_hci_set_acl_flushable_supported(uint8_t supported);
+#endif
 struct ble_hs_hci_sup_cmd ble_hs_hci_get_hci_supported_cmd(void);
 
 #if MYNEWT_VAL(BLE_HS_PHONY_HCI_ACKS)

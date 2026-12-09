@@ -4383,6 +4383,36 @@ int ble_gap_enable_utp_ota_mode(uint8_t enable);
 int ble_gap_utp_send(uint8_t len, const uint8_t *data);
 #endif
 
+#if MYNEWT_VAL(BLE_FLUSHABLE_ACL)
+/**
+ * Enable/disable flushable marking for subsequent ACL start fragments
+ * on the given connection (PB Flag = First flushable).
+ *
+ * This affects ACL data queued after the setting is applied; it does not
+ * retroactively change packets already queued for transmission. If queued ACL
+ * data is pending and the requested mode differs from the current mode, the
+ * call fails with BLE_HS_EBUSY.
+ */
+int ble_gap_set_acl_flushable(uint16_t conn_handle, uint8_t enable);
+
+/**
+ * Write Automatic Flush Timeout for a connection.
+ *
+ * This timeout is used by the Controller for queued flushable ACL data on the
+ * specified connection.
+ *
+ * @param flush_timeout  0 = infinite (no flush); otherwise N x 0.625 ms.
+ */
+int ble_gap_write_automatic_flush_timeout(uint16_t conn_handle, uint16_t flush_timeout);
+
+/**
+ * Read Automatic Flush Timeout for a connection.
+ *
+ * @param out_flush_timeout  Returned timeout in 0.625 ms units.
+ */
+int ble_gap_read_automatic_flush_timeout(uint16_t conn_handle, uint16_t *out_flush_timeout);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

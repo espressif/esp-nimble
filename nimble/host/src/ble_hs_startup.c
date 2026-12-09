@@ -590,6 +590,50 @@ ble_hs_startup_reset_tx(void)
                              NULL, 0, NULL, 0);
 }
 
+#if MYNEWT_VAL(BLE_FLUSHABLE_ACL)
+/* FeatureSet bit 74: LE Flushable ACL Data */
+#define BLE_HS_LE_FEAT_FLUSHABLE_ACL        74
+
+static void
+ble_hs_startup_read_flushable_acl_feat(void)
+{
+    struct ble_hci_le_rd_all_local_feat_rp rp;
+    struct ble_hs_hci_sup_cmd sup_cmd;
+    uint8_t status;
+    uint8_t octet;
+    uint8_t mask;
+    int rc;
+
+    /*
+     * PB flag 0b10 is allowed on LE-U only if the Controller supports the
+     * LE Flushable ACL Data feature (Core v6.2 Vol 4 Part E, 5.4.2). The
+     * feature is in page 1 of the FeatureSet, so it is read with
+     * HCI_LE_Read_All_Local_Supported_Features. Without that command,
+     * flushable ACL data is treated as not supported.
+     */
+    ble_hs_hci_set_acl_flushable_supported(0);
+
+    sup_cmd = ble_hs_hci_get_hci_supported_cmd();
+    if ((sup_cmd.commands[47] & 0x04) == 0) {
+        return;
+    }
+
+    rc = ble_hs_hci_rd_all_local_supp_features(&status, &rp.max_page,
+                                               rp.le_features);
+    if (rc != 0) {
+        BLE_HS_LOG(WARN, "LE Read All Local Supported Features rc=%d\n", rc);
+        return;
+    }
+
+    octet = BLE_HS_LE_FEAT_FLUSHABLE_ACL / 8;
+    mask = 1 << (BLE_HS_LE_FEAT_FLUSHABLE_ACL % 8);
+
+    if ((rp.le_features[octet] & mask) != 0) {
+        ble_hs_hci_set_acl_flushable_supported(1);
+    }
+}
+#endif
+
 int
 ble_hs_startup_go(void)
 {
@@ -647,6 +691,10 @@ ble_hs_startup_go(void)
     if (rc != 0) {
         return rc;
     }
+
+#if MYNEWT_VAL(BLE_FLUSHABLE_ACL)
+    ble_hs_startup_read_flushable_acl_feat();
+#endif
 
     rc = ble_hs_startup_read_bd_addr();
     if (rc != 0) {

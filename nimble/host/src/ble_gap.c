@@ -13937,3 +13937,130 @@ ble_gap_utp_send(uint8_t len, const uint8_t *data)
                              BLE_HCI_OCF_LE_UTP_SEND), cmd, sizeof(*cmd) + len, NULL, 0);
 }
 #endif
+
+#if MYNEWT_VAL(BLE_FLUSHABLE_ACL)
+static int
+ble_gap_conn_handle_validate(uint16_t conn_handle)
+{
+    struct ble_hs_conn *conn;
+
+    if (conn_handle > BLE_HCI_LE_CONN_HANDLE_MAX) {
+        return BLE_HS_EINVAL;
+    }
+
+    ble_hs_lock();
+    conn = ble_hs_conn_find(conn_handle);
+    ble_hs_unlock();
+
+    return conn == NULL ? BLE_HS_ENOTCONN : 0;
+}
+
+int
+ble_gap_set_acl_flushable(uint16_t conn_handle, uint8_t enable)
+{
+    struct ble_hs_conn *conn;
+    uint8_t cur_enable;
+
+    if (!ble_hs_is_enabled()) {
+        return BLE_HS_EDISABLED;
+    }
+
+    if (enable > 1) {
+        return BLE_HS_EINVAL;
+    }
+
+    ble_hs_lock();
+    conn = ble_hs_conn_find(conn_handle);
+    if (conn == NULL) {
+        ble_hs_unlock();
+        return BLE_HS_ENOTCONN;
+    }
+
+    cur_enable = !!(conn->bhc_flags & BLE_HS_CONN_F_ACL_FLUSHABLE);
+    if (enable != cur_enable && STAILQ_FIRST(&conn->bhc_tx_q) != NULL) {
+        ble_hs_unlock();
+        return BLE_HS_EBUSY;
+    }
+
+    if (enable) {
+        conn->bhc_flags |= BLE_HS_CONN_F_ACL_FLUSHABLE;
+    } else {
+        conn->bhc_flags &= ~BLE_HS_CONN_F_ACL_FLUSHABLE;
+    }
+    ble_hs_unlock();
+
+    return 0;
+}
+
+int
+ble_gap_write_automatic_flush_timeout(uint16_t conn_handle, uint16_t flush_timeout)
+{
+    struct ble_hci_cb_wr_auto_flush_tmo_cp cmd;
+    struct ble_hci_cb_wr_auto_flush_tmo_rp rsp;
+    int rc;
+
+    if (!ble_hs_is_enabled()) {
+        return BLE_HS_EDISABLED;
+    }
+
+    if (flush_timeout > 0x07ff) {
+        return BLE_HS_EINVAL;
+    }
+
+    rc = ble_gap_conn_handle_validate(conn_handle);
+    if (rc != 0) {
+        return rc;
+    }
+
+    cmd.conn_handle = htole16(conn_handle);
+    cmd.flush_timeout = htole16(flush_timeout);
+    memset(&rsp, 0, sizeof(rsp));
+
+    rc = ble_hs_hci_cmd_tx(BLE_HCI_OP(BLE_HCI_OGF_CTLR_BASEBAND,
+                            BLE_HCI_OCF_CB_WR_AUTO_FLUSH_TMO),
+                           &cmd, sizeof(cmd), &rsp, sizeof(rsp));
+    if (rc != 0) {
+        return rc;
+    }
+
+    return le16toh(rsp.conn_handle) == conn_handle ? 0 : BLE_HS_ECONTROLLER;
+}
+
+int
+ble_gap_read_automatic_flush_timeout(uint16_t conn_handle, uint16_t *out_flush_timeout)
+{
+    struct ble_hci_cb_rd_auto_flush_tmo_cp cmd;
+    struct ble_hci_cb_rd_auto_flush_tmo_rp rsp;
+    int rc;
+
+    if (!ble_hs_is_enabled()) {
+        return BLE_HS_EDISABLED;
+    }
+
+    if (out_flush_timeout == NULL) {
+        return BLE_HS_EINVAL;
+    }
+
+    rc = ble_gap_conn_handle_validate(conn_handle);
+    if (rc != 0) {
+        return rc;
+    }
+
+    cmd.conn_handle = htole16(conn_handle);
+    memset(&rsp, 0, sizeof(rsp));
+    rc = ble_hs_hci_cmd_tx(BLE_HCI_OP(BLE_HCI_OGF_CTLR_BASEBAND,
+                             BLE_HCI_OCF_CB_RD_AUTO_FLUSH_TMO),
+                           &cmd, sizeof(cmd), &rsp, sizeof(rsp));
+    if (rc != 0) {
+        return rc;
+    }
+
+    if (le16toh(rsp.conn_handle) != conn_handle ||
+        le16toh(rsp.flush_timeout) > 0x07ff) {
+        return BLE_HS_ECONTROLLER;
+    }
+
+    *out_flush_timeout = le16toh(rsp.flush_timeout);
+    return 0;
+}
+#endif
