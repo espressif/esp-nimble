@@ -99,8 +99,21 @@ extern uint16_t ble_hs_hci_avail_pkts;
 
 /* This function is not waiting for command status/complete HCI events */
 int ble_hs_hci_cmd_tx_no_rsp(uint16_t opcode, const void *cmd, uint8_t cmd_len);
+
+/* Transmit an HCI command and require an exact-length Command Complete payload. */
 int ble_hs_hci_cmd_tx(uint16_t opcode, const void *cmd, uint8_t cmd_len,
                       void *rsp, uint8_t rsp_len);
+
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+/*
+ * Transmit an HCI command whose Command Complete payload length is not fixed.
+ * The caller provides the maximum response buffer size and receives the actual
+ * payload length through out_rsp_len.
+ */
+int ble_hs_hci_cmd_tx_var(uint16_t opcode, const void *cmd, uint8_t cmd_len,
+                          void *rsp, uint8_t rsp_max_len,
+                          uint8_t *out_rsp_len);
+#endif
 int ble_hs_hci_init(void);
 void ble_hs_hci_deinit(void);
 

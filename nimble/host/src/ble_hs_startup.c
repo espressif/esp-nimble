@@ -492,6 +492,19 @@ ble_hs_startup_le_set_evmask_tx(void)
     }
 #endif
 
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+    /* SCI is a Core 6.2 feature, but controllers that support it may still
+     * report HCI version 6.0, so gate on 6.0 instead of 6.2.
+     */
+    if (version >= BLE_HCI_VER_BCS_6_0) {
+        /**
+         * Enable the following LE events:
+         * 0x0040000000000000 LE Connection Rate Change event
+         */
+        mask |= 0x0040000000000000;
+    }
+#endif
+
     cmd.event_mask = htole64(mask);
 
 #if MYNEWT_VAL(BLE_ROOB)
@@ -609,6 +622,58 @@ ble_hs_startup_reset_tx(void)
                              NULL, 0, NULL, 0);
 }
 
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+/* FeatureSet bit 73: Shorter Connection Intervals (Host Support) */
+#define BLE_HS_LE_FEAT_SCI_HOST_SUPPORT     73
+
+static int
+ble_hs_startup_set_sci_host_feat(void)
+{
+    struct ble_hs_hci_sup_cmd sup_cmd;
+    int rc;
+
+    /*
+     * Advertising SCI host support should not be a startup requirement. Prefer
+     * the v2 command when the controller advertises it, but fall back to v1
+     * and continue startup even if neither command succeeds.
+     */
+    sup_cmd = ble_hs_hci_get_hci_supported_cmd();
+    if ((sup_cmd.commands[47] & 0x10) != 0) {
+        struct ble_hci_le_set_host_feature_v2_cp cmd_v2;
+
+        memset(&cmd_v2, 0, sizeof(cmd_v2));
+        cmd_v2.bit_num = htole16(BLE_HS_LE_FEAT_SCI_HOST_SUPPORT);
+        cmd_v2.bit_val = 1;
+
+        rc = ble_hs_hci_cmd_tx(BLE_HCI_OP(BLE_HCI_OGF_LE,
+                                          BLE_HCI_OCF_LE_SET_HOST_FEATURE_V2),
+                               &cmd_v2, sizeof(cmd_v2), NULL, 0);
+        if (rc == 0) {
+            return 0;
+        }
+
+        BLE_HS_LOG(WARN, "LE Set Host Feature v2 (SCI) rc=%d\n", rc);
+    }
+
+    if ((sup_cmd.commands[44] & 0x02) != 0) {
+        struct ble_hci_le_set_host_feature_cp cmd;
+
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.bit_num = BLE_HS_LE_FEAT_SCI_HOST_SUPPORT;
+        cmd.bit_val = 1;
+
+        rc = ble_hs_hci_cmd_tx(BLE_HCI_OP(BLE_HCI_OGF_LE,
+                                          BLE_HCI_OCF_LE_SET_HOST_FEATURE),
+                               &cmd, sizeof(cmd), NULL, 0);
+        if (rc != 0) {
+            BLE_HS_LOG(WARN, "LE Set Host Feature (SCI) rc=%d\n", rc);
+        }
+    }
+
+    return 0;
+}
+#endif
+
 #if MYNEWT_VAL(BLE_FLUSHABLE_ACL)
 /* FeatureSet bit 74: LE Flushable ACL Data */
 #define BLE_HS_LE_FEAT_FLUSHABLE_ACL        74
@@ -707,6 +772,16 @@ ble_hs_startup_go(void)
     if (rc != 0) {
         return rc;
     }
+
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+    /* Advertise SCI Host Support to the Controller when supported
+     * (FeatureSet bit 73). Flushable ACL (bit 74) is not Host Controlled.
+     */
+    rc = ble_hs_startup_set_sci_host_feat();
+    if (rc != 0) {
+        return rc;
+    }
+#endif
 
 #if MYNEWT_VAL(BLE_FLUSHABLE_ACL)
     ble_hs_startup_read_flushable_acl_feat();

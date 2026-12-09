@@ -311,6 +311,7 @@ struct hci_conn_update;
 #define BLE_GAP_EVENT_CACHE_ASSOC           53
 #define BLE_GAP_EVENT_FRAME_SPACE_UPDATE    54
 #define BLE_GAP_EVENT_UTP_RECEIVE           55
+#define BLE_GAP_EVENT_CONNECTION_RATE_CHANGE 56
 
 /* DTM events */
 #define BLE_GAP_DTM_TX_START_EVT            0
@@ -450,8 +451,16 @@ struct ble_gap_conn_desc {
     /** Connection handle */
     uint16_t conn_handle;
 
-    /** Connection interval */
+    /**
+     * Connection interval in 1.25 ms units. If the exact SCI interval is not
+     * a multiple of 1.25 ms, this value is rounded up.
+     */
     uint16_t conn_itvl;
+
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+    /** Exact connection interval in 125 us units. */
+    uint16_t conn_itvl_125us;
+#endif
 
     /** Connection latency */
     uint16_t conn_latency;
@@ -2332,6 +2341,23 @@ struct ble_gap_event {
             /* Pointer to the UTP data payload. */
             const uint8_t *data;
         } utp_receive;
+#endif
+
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+        /**
+         * Represents a connection rate change (Shorter Connection Intervals).
+         * Valid for BLE_GAP_EVENT_CONNECTION_RATE_CHANGE.
+         * Connection interval unit is 125 us.
+         */
+        struct {
+            uint8_t status;
+            uint16_t conn_handle;
+            uint16_t conn_itvl;
+            uint16_t subrate_factor;
+            uint16_t periph_latency;
+            uint16_t cont_num;
+            uint16_t supervision_tmo;
+        } connection_rate_change;
 #endif
     };
 };
@@ -4781,6 +4807,75 @@ int ble_gap_frame_space_update(uint16_t conn_handle,
 int ble_gap_enable_utp_ota_mode(uint8_t enable);
 
 int ble_gap_utp_send(uint8_t len, const uint8_t *data);
+#endif
+
+#if MYNEWT_VAL(BLE_SHORTER_CONN_INTERVALS)
+/** Connection rate interval unit (us). */
+#define BLE_GAP_CONN_RATE_ITVL_UNIT_US          125
+#define BLE_GAP_CONN_RATE_ITVL_MIN              0x0003
+#define BLE_GAP_CONN_RATE_ITVL_MAX              0x7D00
+#define BLE_GAP_CONN_RATE_CE_LEN_MIN            0x0001
+#define BLE_GAP_CONN_RATE_CE_LEN_MAX            0x7CFF
+#define BLE_GAP_CONN_RATE_MAX_ITVL_GROUPS       41
+
+struct ble_gap_conn_rate_params {
+    /** Minimum connection interval in 125 us units. */
+    uint16_t conn_itvl_min;
+    /** Maximum connection interval in 125 us units. */
+    uint16_t conn_itvl_max;
+    /** Minimum allowed subrate factor. */
+    uint16_t subrate_min;
+    /** Maximum allowed subrate factor. */
+    uint16_t subrate_max;
+    /** Maximum peripheral latency in subrated connection events. */
+    uint16_t max_latency;
+    /** Continuation number in underlying connection intervals. */
+    uint16_t cont_num;
+    /** Supervision timeout in 10 ms units. */
+    uint16_t supervision_tmo;
+    /** Minimum connection event length in 125 us units (0x0001..0x7CFF). */
+    uint16_t min_ce_len;
+    /** Maximum connection event length in 125 us units (0x0001..0x7CFF). */
+    uint16_t max_ce_len;
+};
+
+struct ble_gap_min_conn_itvl_group {
+    /** Interval range start in 125 us units. */
+    uint16_t min_125us;
+    /** Interval range end in 125 us units. */
+    uint16_t max_125us;
+    /** Step between supported interval values in 125 us units. */
+    uint16_t stride_125us;
+};
+
+struct ble_gap_rd_min_supp_conn_itvl_rsp {
+    /** Controller minimum supported interval in 125 us units. */
+    uint16_t min_supp_conn_itvl;
+    /** Number of valid interval groups returned in @p groups. */
+    uint8_t num_groups;
+    /** Supported interval groups returned by the controller. */
+    struct ble_gap_min_conn_itvl_group groups[BLE_GAP_CONN_RATE_MAX_ITVL_GROUPS];
+};
+
+/**
+ * Initiate Connection Rate Request / Update (Core 6.2 SCI).
+ * Completion is reported via BLE_GAP_EVENT_CONNECTION_RATE_CHANGE.
+ */
+int ble_gap_connection_rate_request(uint16_t conn_handle,
+                                    const struct ble_gap_conn_rate_params *params);
+
+/**
+ * Set default connection rate parameters for future Central connections.
+ */
+int ble_gap_set_default_rate_params(const struct ble_gap_conn_rate_params *params);
+
+/**
+ * Read Controller minimum supported connection interval and supported groups.
+ *
+ * The Controller returns a minimum supported interval plus a list of
+ * supported interval groups. Each group is expressed in 125 us units.
+ */
+int ble_gap_read_min_supported_conn_itvl(struct ble_gap_rd_min_supp_conn_itvl_rsp *rsp);
 #endif
 
 #if MYNEWT_VAL(BLE_FLUSHABLE_ACL)

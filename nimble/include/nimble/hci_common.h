@@ -1264,6 +1264,13 @@ struct ble_hci_le_set_host_feature_cp {
     uint8_t bit_val;
 } __attribute__((packed));
 
+/* Core 6.x: v2 extends Bit_Number to 16 bits. */
+#define BLE_HCI_OCF_LE_SET_HOST_FEATURE_V2               (0x0097)
+struct ble_hci_le_set_host_feature_v2_cp {
+    uint16_t bit_num;
+    uint8_t bit_val;
+} __attribute__((packed));
+
 #define BLE_HCI_OCF_LE_READ_ISO_LINK_QUALITY             (0x0075)
 struct ble_hci_le_read_iso_link_quality_cp {
     uint16_t conn_handle;
@@ -1674,6 +1681,47 @@ struct ble_hci_le_enable_utp_ota_mode_cp {
 #define BLE_HCI_OCF_LE_UTP_SEND                           (0x00A0)
 struct ble_hci_le_utp_send_cp {
     uint8_t len;
+} __attribute__((packed));
+
+/* Shorter Connection Intervals (Core 6.2) */
+#define BLE_HCI_OCF_LE_CONNECTION_RATE_REQUEST            (0x00A1)
+struct ble_hci_le_connection_rate_request_cp {
+    uint16_t conn_handle;
+    uint16_t conn_itvl_min;
+    uint16_t conn_itvl_max;
+    uint16_t subrate_min;
+    uint16_t subrate_max;
+    uint16_t max_latency;
+    uint16_t cont_num;
+    uint16_t supervision_tmo;
+    uint16_t min_ce_len;
+    uint16_t max_ce_len;
+} __attribute__((packed));
+
+#define BLE_HCI_OCF_LE_SET_DEFAULT_RATE_PARAMETERS        (0x00A2)
+struct ble_hci_le_set_default_rate_params_cp {
+    uint16_t conn_itvl_min;
+    uint16_t conn_itvl_max;
+    uint16_t subrate_min;
+    uint16_t subrate_max;
+    uint16_t max_latency;
+    uint16_t cont_num;
+    uint16_t supervision_tmo;
+    uint16_t min_ce_len;
+    uint16_t max_ce_len;
+} __attribute__((packed));
+
+#define BLE_HCI_OCF_LE_RD_MIN_SUPP_CONN_ITVL              (0x00A3)
+#define BLE_HCI_LE_MAX_CONN_ITVL_GROUPS                   (41)
+struct ble_hci_le_min_conn_itvl_group {
+    uint16_t min_125us;
+    uint16_t max_125us;
+    uint16_t stride_125us;
+} __attribute__((packed));
+struct ble_hci_le_rd_min_supp_conn_itvl_rp {
+    uint8_t min_supp_conn_itvl;
+    uint8_t num_groups;
+    /* Followed by num_groups * ble_hci_le_min_conn_itvl_group */
 } __attribute__((packed));
 
 /* --- Vendor specific commands (OGF 0x003F) */
@@ -2748,6 +2796,18 @@ struct ble_hci_ev_le_subev_frame_space_update_complete {
 struct ble_hci_ev_le_subev_utp_receive {
     uint8_t subev_code;
     uint8_t len;
+} __attribute__((packed));
+
+#define BLE_HCI_LE_SUBEV_CONNECTION_RATE_CHANGE           (0x37)
+struct ble_hci_ev_le_subev_connection_rate_change {
+    uint8_t subev_code;
+    uint8_t status;
+    uint16_t conn_handle;
+    uint16_t conn_itvl;
+    uint16_t subrate_factor;
+    uint16_t periph_latency;
+    uint16_t cont_num;
+    uint16_t supervision_tmo;
 } __attribute__((packed));
 
 #if (BLE_ADV_REPORT_FLOW_CONTROL == TRUE)
