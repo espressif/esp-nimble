@@ -79,6 +79,11 @@ ble_hs_startup_read_sup_cmd_tx(void)
     struct ble_hs_hci_sup_cmd sup_cmd;
     int rc;
 
+#if MYNEWT_VAL(BLE_ROOB)
+    /* commands[] is larger than the v1 response; clear the extra octets. */
+    memset(&sup_cmd, 0, sizeof(sup_cmd));
+#endif
+
     rc = ble_hs_hci_cmd_tx(BLE_HCI_OP(BLE_HCI_OGF_INFO_PARAMS,
                                       BLE_HCI_OCF_IP_RD_LOC_SUPP_CMD),
                            NULL, 0, &rsp, sizeof(rsp));
@@ -86,9 +91,32 @@ ble_hs_startup_read_sup_cmd_tx(void)
         return rc;
     }
 
-    memcpy(sup_cmd.commands, &rsp.commands, sizeof(sup_cmd.commands));
-    ble_hs_hci_set_hci_supported_cmd(sup_cmd);
+    memcpy(sup_cmd.commands, rsp.commands, sizeof(rsp.commands));
 
+#if MYNEWT_VAL(BLE_ROOB)
+    /* Octet 49 bit 0 advertises Read Local Supported Commands [v2]. */
+    if ((sup_cmd.commands[49] & 0x01) != 0) {
+        struct ble_hci_ip_rd_loc_supp_cmd_v2_rp rsp_v2;
+
+        memset(&rsp_v2, 0, sizeof(rsp_v2));
+        rc = ble_hs_hci_cmd_tx(BLE_HCI_OP(BLE_HCI_OGF_INFO_PARAMS,
+                                          BLE_HCI_OCF_IP_RD_LOC_SUPP_CMD_V2),
+                               NULL, 0, &rsp_v2, sizeof(rsp_v2));
+        if (rc == 0) {
+            memcpy(sup_cmd.commands, rsp_v2.commands,
+                   sizeof(sup_cmd.commands));
+        } else if (rc == BLE_HS_HCI_ERR(BLE_ERR_UNKNOWN_HCI_CMD)) {
+            /* Controller set the [v2] bit but rejected the command: keep the
+             * v1 octets and clear the bit so the cached table is accurate.
+             */
+            sup_cmd.commands[49] &= ~0x01;
+        } else {
+            return rc;
+        }
+    }
+#endif
+
+    ble_hs_hci_set_hci_supported_cmd(sup_cmd);
     return 0;
 }
 
@@ -446,7 +474,55 @@ ble_hs_startup_le_set_evmask_tx(void)
         mask |= 0x0000040000000000;
     }
 
+#if MYNEWT_VAL(BLE_FRAME_SPACE_UPDATE)
+    if (version >= BLE_HCI_VER_BCS_6_0) {
+        /**
+         * Enable the following LE events:
+         * 0x0010000000000000 LE Frame Space Update Complete event
+         */
+        mask |= 0x0010000000000000;
+    }
+#endif
+
+#if MYNEWT_VAL(BLE_UTP_OTA)
+    if (version >= BLE_HCI_VER_BCS_6_0) {
+        /**
+         * Enable the following LE events:
+         * 0x0020000000000000 LE UTP Receive event
+         */
+        mask |= 0x0020000000000000;
+    }
+#endif
+
     cmd.event_mask = htole64(mask);
+
+#if MYNEWT_VAL(BLE_ROOB)
+    {
+        struct ble_hci_le_set_event_mask_v2_cp cmd_v2;
+        struct ble_hs_hci_sup_cmd sup_cmd;
+
+        memset(&cmd_v2, 0, sizeof(cmd_v2));
+        /* Only LE event bits 0-63 are used so far (highest defined in Core 6.3 is
+         * bit 55), so the v2 mask is the legacy 64-bit mask in octets 0-7. Events
+         * at bit 64 or above must be set directly in cmd_v2.event_mask.
+         */
+        memcpy(cmd_v2.event_mask, &cmd.event_mask, sizeof(cmd.event_mask));
+
+        /* Octet 49 bit 1 indicates LE Set Event Mask [v2] support (ROOB). */
+        sup_cmd = ble_hs_hci_get_hci_supported_cmd();
+        if ((sup_cmd.commands[49] & 0x02) != 0) {
+            rc = ble_hs_hci_cmd_tx(BLE_HCI_OP(BLE_HCI_OGF_LE,
+                                              BLE_HCI_OCF_LE_SET_EVENT_MASK_V2),
+                                   &cmd_v2, sizeof(cmd_v2), NULL, 0);
+            if (rc == 0) {
+                return 0;
+            }
+            if (rc != BLE_HS_HCI_ERR(BLE_ERR_UNKNOWN_HCI_CMD)) {
+                return rc;
+            }
+        }
+    }
+#endif
 
     rc = ble_hs_hci_cmd_tx(BLE_HCI_OP(BLE_HCI_OGF_LE,
                                       BLE_HCI_OCF_LE_SET_EVENT_MASK),

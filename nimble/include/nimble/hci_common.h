@@ -177,6 +177,14 @@ struct ble_hci_ip_rd_loc_supp_cmd_rp {
     uint8_t commands[64];
 } __attribute__((packed));
 
+/* Running Out of Bits (Core 6.3): extended Supported_Commands bitmask */
+#define BLE_HCI_OCF_IP_RD_LOC_SUPP_CMD_V2   (0x0010)
+#define BLE_HCI_SUPP_CMD_LEN_V1             (64)
+#define BLE_HCI_SUPP_CMD_LEN_V2             (251)
+struct ble_hci_ip_rd_loc_supp_cmd_v2_rp {
+    uint8_t commands[BLE_HCI_SUPP_CMD_LEN_V2];
+} __attribute__((packed));
+
 #define BLE_HCI_OCF_IP_RD_LOC_SUPP_FEAT     (0x0003)
 struct ble_hci_ip_rd_loc_supp_feat_rp {
     uint64_t features;
@@ -263,6 +271,13 @@ struct ble_hci_rd_rssi_rp {
 #define BLE_HCI_OCF_LE_SET_EVENT_MASK               (0x0001)
 struct ble_hci_le_set_event_mask_cp {
     uint64_t event_mask;
+} __attribute__((packed));
+
+/* Running Out of Bits (Core 6.3): extended LE Event Mask (255 octets) */
+#define BLE_HCI_OCF_LE_SET_EVENT_MASK_V2            (0x00A4)
+#define BLE_HCI_LE_EVENT_MASK_LEN_V2                (255)
+struct ble_hci_le_set_event_mask_v2_cp {
+    uint8_t event_mask[BLE_HCI_LE_EVENT_MASK_LEN_V2];
 } __attribute__((packed));
 
 #define BLE_HCI_OCF_LE_RD_BUF_SIZE                  (0x0002)

@@ -82,7 +82,11 @@ struct hci_periodic_adv_params
 #endif
 
 struct ble_hs_hci_sup_cmd {
-    uint8_t commands[64];
+#if MYNEWT_VAL(BLE_ROOB)
+    uint8_t commands[BLE_HCI_SUPP_CMD_LEN_V2];
+#else
+    uint8_t commands[BLE_HCI_SUPP_CMD_LEN_V1];
+#endif
 };
 
 uint16_t ble_hs_hci_get_avail_pkts(void);
