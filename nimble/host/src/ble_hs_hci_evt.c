@@ -2115,7 +2115,9 @@ static int
 ble_hs_hci_evt_le_conn_parm_req(uint8_t subevent, const void *data, unsigned int len)
 {
     const struct ble_hci_ev_le_subev_rem_conn_param_req *ev = data;
+#if !(NIMBLE_BLE_CONNECT && MYNEWT_VAL(BLE_DEFER_CONN_EVENTS))
     struct ble_hci_le_rem_conn_params_nrr_cp cmd;
+#endif
     uint16_t max_interval;
     uint16_t latency;
     uint16_t timeout;
@@ -2139,12 +2141,17 @@ ble_hs_hci_evt_le_conn_parm_req(uint8_t subevent, const void *data, unsigned int
     latency = le16toh(ev->latency);
     timeout = le16toh(ev->timeout);
     if ((uint32_t)timeout * 4 <= (uint32_t)max_interval * (latency + 1)) {
+#if NIMBLE_BLE_CONNECT && MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+        /* The Host keeps track of every answer to a peer's request. */
+        return ble_gap_rx_param_req_invalid(le16toh(ev->conn_handle));
+#else
         cmd.conn_handle = ev->conn_handle;
         cmd.reason = BLE_ERR_CONN_PARMS;
 
         return ble_hs_hci_cmd_tx(BLE_HCI_OP(BLE_HCI_OGF_LE,
                                             BLE_HCI_OCF_LE_REM_CONN_PARAM_NRR),
                                  &cmd, sizeof(cmd), NULL, 0);
+#endif
     }
 
     ble_gap_rx_param_req(ev);

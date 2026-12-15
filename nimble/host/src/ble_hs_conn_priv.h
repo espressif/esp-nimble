@@ -97,13 +97,23 @@ struct ble_hs_conn {
     uint8_t bhc_connect_delivered : 1;
     uint8_t bhc_deferred_draining : 1;
     uint8_t bhc_deferred_inited : 1;
-    /* The host task has taken a held LL Connection Parameters Request to
+    /* The host task has taken a peer's LL Connection Parameters Request to
      * answer it, and its Reply or Negative Reply has not returned yet.
      */
     uint8_t bhc_param_req_replying : 1;
+    /* The Reply or Negative Reply to a peer's LL Connection Parameters
+     * Request returned 0 and the peer's procedure may not be over yet:
+     * until bhc_param_exp_os_ticks.
+     */
+    uint8_t bhc_param_rem_closing : 1;
+#if MYNEWT_VAL(BLE_CONN_SUBRATING)
+    /* The connection has a subrate factor above 1. */
+    uint8_t bhc_subrated : 1;
+#endif
     uint8_t bhc_deferred_event_cnt;
     uint8_t bhc_deferred_att_cnt;
     uint16_t bhc_deferred_seq;
+    ble_npl_time_t bhc_param_exp_os_ticks;
     STAILQ_HEAD(, ble_gap_deferred_event) bhc_deferred_events;
     STAILQ_HEAD(, ble_att_deferred_req) bhc_deferred_att_reqs;
     struct ble_npl_event bhc_deferred_drain_ev;
