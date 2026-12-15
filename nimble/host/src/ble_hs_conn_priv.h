@@ -106,6 +106,16 @@ struct ble_hs_conn {
      * until bhc_param_exp_os_ticks.
      */
     uint8_t bhc_param_rem_closing : 1;
+    /* The application rejected a peer's LL Connection Parameters Request
+     * and the Negative Reply is held while a Data Length Update procedure
+     * that the Host started may be open: sent by bhc_param_exp_os_ticks.
+     */
+    uint8_t bhc_param_neg_parked : 1;
+    /* The Host is sending or has sent LE Set Data Length and the Data
+     * Length Update procedure may be open: until
+     * bhc_ll_settle_exp_os_ticks.
+     */
+    uint8_t bhc_ll_settling : 1;
 #if MYNEWT_VAL(BLE_CONN_SUBRATING)
     /* The connection has a subrate factor above 1. */
     uint8_t bhc_subrated : 1;
@@ -114,6 +124,7 @@ struct ble_hs_conn {
     uint8_t bhc_deferred_att_cnt;
     uint16_t bhc_deferred_seq;
     ble_npl_time_t bhc_param_exp_os_ticks;
+    ble_npl_time_t bhc_ll_settle_exp_os_ticks;
     STAILQ_HEAD(, ble_gap_deferred_event) bhc_deferred_events;
     STAILQ_HEAD(, ble_att_deferred_req) bhc_deferred_att_reqs;
     struct ble_npl_event bhc_deferred_drain_ev;
