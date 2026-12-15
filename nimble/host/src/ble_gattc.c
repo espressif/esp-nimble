@@ -48,6 +48,12 @@
  *    ------------+---------+-----------|-----------|---------
  *    parent task | X       | X         | X         | X
  *    other tasks | X       |           |           |
+ *
+ *    With BLE_GATTC_REGISTER_BEFORE_TX, the task that owns a procedure keeps
+ *    it on ble_gattc_tx_procs, and ble_att_tx() lists it in the ble_hs_lock()
+ *    section that sends its request.  A procedure that is no longer on
+ *    ble_gattc_tx_procs belongs to the host task.  The host task reports an
+ *    indication's status-0 tx event once its send has returned.
  */
 
 #include <stddef.h>
@@ -112,7 +118,19 @@
 /** Procedure stalled due to resource exhaustion. */
 #define BLE_GATTC_PROC_F_STALLED                0x01
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+/* Replaced by BLE_GATTC_REGISTER_BEFORE_TX. */
+#define BLE_GATTC_PREEMPT_PROTECT                                   \
+    (MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT) && !BLE_GATTC_LIST_AT_TX)
+
+#if BLE_GATTC_LIST_AT_TX && MYNEWT_VAL(BLE_GATTS)
+/** Indication's status-0 tx event not reported yet. */
+#define BLE_GATTC_PROC_F_TX_EVENT_PENDING       0x08
+
+/** Indication's EATT send has not returned yet. */
+#define BLE_GATTC_PROC_F_TX_IN_FLIGHT           0x10
+#endif
+
+#if BLE_GATTC_PREEMPT_PROTECT
 /** Procedure is still referenced by its public API caller. */
 #define BLE_GATTC_PROC_F_API_LOCKED             0x02
 
@@ -123,6 +141,11 @@
 /** Represents an in-progress GATT procedure. */
 struct ble_gattc_proc {
     STAILQ_ENTRY(ble_gattc_proc) next;
+#if BLE_GATTC_LIST_AT_TX
+    /* Link and owner while on ble_gattc_tx_procs. */
+    STAILQ_ENTRY(ble_gattc_proc) tx_next;
+    void *tx_task;
+#endif
 
 #if MYNEWT_VAL(BLE_GATTC_AUTO_PAIR)
     struct ble_gatt_error error;
@@ -362,6 +385,9 @@ static ble_gattc_tmo_fn ble_gatts_indicate_tmo;
 #if MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
 typedef struct {
     struct ble_gattc_proc_list procs;
+#if BLE_GATTC_LIST_AT_TX
+    struct ble_gattc_proc_list tx_procs;
+#endif
 #if MYNEWT_VAL(BLE_GATTC_AUTO_PAIR)
     struct ble_gattc_proc_list cached_procs;
 #endif
@@ -378,6 +404,9 @@ typedef struct {
 static ble_gattc_ctx_t *ble_gattc_ctx;
 
 #define ble_gattc_procs            (ble_gattc_ctx->procs)
+#if BLE_GATTC_LIST_AT_TX
+#define ble_gattc_tx_procs         (ble_gattc_ctx->tx_procs)
+#endif
 #if MYNEWT_VAL(BLE_GATTC_AUTO_PAIR)
 #define ble_gattc_cached_procs     (ble_gattc_ctx->cached_procs)
 #endif
@@ -423,6 +452,11 @@ static struct os_mempool ble_gattc_proc_pool;
 
 /* The list of active GATT client procedures. */
 static struct ble_gattc_proc_list ble_gattc_procs;
+
+#if BLE_GATTC_LIST_AT_TX
+/* Procedures whose owning task is about to send their request. */
+static struct ble_gattc_proc_list ble_gattc_tx_procs;
+#endif
 
 #if MYNEWT_VAL(BLE_GATTC_AUTO_PAIR)
 /** Retry procedure after encryption response. */
@@ -840,6 +874,58 @@ ble_gattc_rx_entry_find(uint8_t op, const void *rx_entries, int num_entries)
  *
  * @return                      An entry on success; null on failure.
  */
+#if BLE_GATTC_LIST_AT_TX
+/* Newest first, so a nested procedure on the same task is matched first. */
+static void
+ble_gattc_tx_stage(struct ble_gattc_proc *proc)
+{
+#if MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
+    if (ble_gattc_ctx == NULL) {
+        return;
+    }
+#endif
+
+    ble_hs_lock();
+    proc->tx_task = ble_npl_get_current_task_id();
+    STAILQ_INSERT_HEAD(&ble_gattc_tx_procs, proc, tx_next);
+    ble_hs_unlock();
+}
+
+/* Compares pointers only; proc may already be freed. */
+static int
+ble_gattc_tx_unstage_locked(struct ble_gattc_proc *proc, bool own_only)
+{
+    struct ble_gattc_proc *cur;
+    struct ble_gattc_proc *prev;
+
+    BLE_HS_DBG_ASSERT(ble_hs_locked_by_cur_task());
+
+#if MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
+    if (ble_gattc_ctx == NULL) {
+        return 0;
+    }
+#endif
+
+    prev = NULL;
+    STAILQ_FOREACH(cur, &ble_gattc_tx_procs, tx_next) {
+        if (cur == proc) {
+            if (own_only && cur->tx_task != ble_npl_get_current_task_id()) {
+                return 0;
+            }
+            if (prev == NULL) {
+                STAILQ_REMOVE_HEAD(&ble_gattc_tx_procs, tx_next);
+            } else {
+                STAILQ_REMOVE_AFTER(&ble_gattc_tx_procs, prev, tx_next);
+            }
+            return 1;
+        }
+        prev = cur;
+    }
+
+    return 0;
+}
+#endif
+
 static struct ble_gattc_proc *
 ble_gattc_proc_alloc(void)
 {
@@ -854,6 +940,9 @@ ble_gattc_proc_alloc(void)
 
     if (proc != NULL) {
         memset(proc, 0, sizeof *proc);
+#if BLE_GATTC_LIST_AT_TX
+        ble_gattc_tx_stage(proc);
+#endif
     }
 
     return proc;
@@ -878,7 +967,13 @@ ble_gattc_proc_free(struct ble_gattc_proc *proc)
     int i;
 
     if (proc != NULL) {
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_LIST_AT_TX
+        ble_hs_lock_nested();
+        ble_gattc_tx_unstage_locked(proc, false);
+        ble_hs_unlock_nested();
+#endif
+
+#if BLE_GATTC_PREEMPT_PROTECT
         ble_hs_lock_nested();
         if (proc->flags & BLE_GATTC_PROC_F_API_LOCKED) {
             proc->flags |= BLE_GATTC_PROC_F_FREE_PENDING;
@@ -940,7 +1035,7 @@ ble_gattc_proc_free(struct ble_gattc_proc *proc)
 static void
 ble_gattc_proc_insert(struct ble_gattc_proc *proc, bool insert_head)
 {
-#if !MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if !BLE_GATTC_PREEMPT_PROTECT
     ble_gattc_dbg_assert_proc_not_inserted(proc);
 #endif
 
@@ -964,7 +1059,7 @@ ble_gattc_proc_insert(struct ble_gattc_proc *proc, bool insert_head)
     ble_hs_unlock();
 }
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT || BLE_GATTC_LIST_AT_TX
 static int
 ble_gattc_proc_remove_locked(struct ble_gattc_proc *proc)
 {
@@ -1000,7 +1095,115 @@ ble_gattc_proc_set_exp_timer(struct ble_gattc_proc *proc)
                          ble_npl_time_ms_to_ticks32(BLE_GATTC_UNRESPONSIVE_TIMEOUT_MS);
 }
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_LIST_AT_TX
+/**
+ * Lists the current task's newest staged procedure for this connection and
+ * bearer.  Called by ble_att_tx() with the ble_hs mutex held.
+ *
+ * @return  The listed procedure; NULL if none.
+ */
+void *
+ble_gattc_tx_list_locked(uint16_t conn_handle, uint16_t cid)
+{
+    struct ble_gattc_proc *proc;
+    struct ble_hs_conn *conn;
+    void *task;
+
+    BLE_HS_DBG_ASSERT(ble_hs_locked_by_cur_task());
+
+#if MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
+    if (ble_gattc_ctx == NULL) {
+        return NULL;
+    }
+#endif
+
+    task = ble_npl_get_current_task_id();
+    STAILQ_FOREACH(proc, &ble_gattc_tx_procs, tx_next) {
+        if (proc->tx_task == task && proc->conn_handle == conn_handle &&
+            proc->cid == cid) {
+            break;
+        }
+    }
+    if (proc == NULL) {
+        return NULL;
+    }
+
+    ble_gattc_tx_unstage_locked(proc, true);
+    ble_gattc_proc_set_exp_timer(proc);
+    STAILQ_INSERT_TAIL(&ble_gattc_procs, proc, next);
+
+    if (proc->op == BLE_GATT_OP_INDICATE) {
+        conn = ble_hs_conn_find(conn_handle);
+        if (conn != NULL) {
+            BLE_HS_DBG_ASSERT(conn->bhc_gatt_svr.indicate_val_handle == 0);
+            conn->bhc_gatt_svr.indicate_val_handle =
+                proc->indicate.chr_val_handle;
+        }
+#if MYNEWT_VAL(BLE_GATTS)
+        proc->flags |= BLE_GATTC_PROC_F_TX_EVENT_PENDING |
+                       BLE_GATTC_PROC_F_TX_IN_FLIGHT;
+#endif
+    }
+
+    return proc;
+}
+
+/**
+ * Called by ble_att_tx() with the ble_hs mutex held, after the send.  If the
+ * send failed, returns the procedure to its sender.  On EATT the host task
+ * may already have taken (and freed) it.
+ *
+ * @return  The code ble_att_tx() must return.
+ */
+int
+ble_gattc_tx_done_locked(void *tx, int rc, bool indicate)
+{
+    struct ble_gattc_proc *proc;
+    struct ble_hs_conn *conn;
+
+    BLE_HS_DBG_ASSERT(ble_hs_locked_by_cur_task());
+
+    if (rc == 0 && !indicate) {
+        return 0;
+    }
+
+    STAILQ_FOREACH(proc, &ble_gattc_procs, next) {
+        if (proc == tx) {
+            break;
+        }
+    }
+    if (proc == NULL || proc->tx_task != ble_npl_get_current_task_id()) {
+        return indicate ? rc : 0;
+    }
+
+#if MYNEWT_VAL(BLE_GATTS)
+    proc->flags &= ~BLE_GATTC_PROC_F_TX_IN_FLIGHT;
+#endif
+    if (rc == 0) {
+        return 0;
+    }
+
+    ble_gattc_proc_remove_locked(proc);
+
+    if (proc->op == BLE_GATT_OP_INDICATE) {
+        conn = ble_hs_conn_find(proc->conn_handle);
+        if (conn != NULL && conn->bhc_gatt_svr.indicate_val_handle ==
+                            proc->indicate.chr_val_handle) {
+            conn->bhc_gatt_svr.indicate_val_handle = 0;
+        }
+#if MYNEWT_VAL(BLE_GATTS)
+        proc->flags &= ~BLE_GATTC_PROC_F_TX_EVENT_PENDING;
+#endif
+    }
+
+    proc->tx_task = ble_npl_get_current_task_id();
+    STAILQ_INSERT_HEAD(&ble_gattc_tx_procs, proc, tx_next);
+
+    return rc;
+}
+#endif
+
+#if BLE_GATTC_PREEMPT_PROTECT
 static void
 ble_gattc_proc_preempt_insert(struct ble_gattc_proc *proc)
 {
@@ -1068,10 +1271,28 @@ ble_gattc_proc_set_resume_timer(struct ble_gattc_proc *proc)
 static void
 ble_gattc_process_status(struct ble_gattc_proc *proc, int status, bool insert_head)
 {
+#if BLE_GATTC_LIST_AT_TX
+    int staged;
+#endif
+
     /* Alloc-fail paths historically reached here with proc == NULL. */
     if (proc == NULL) {
         return;
     }
+
+#if BLE_GATTC_LIST_AT_TX
+    ble_hs_lock();
+    staged = ble_gattc_tx_unstage_locked(proc, true);
+    ble_hs_unlock();
+
+    if (!staged) {
+        /* Listed by ble_att_tx(); owned by the host task now. */
+        if (status == 0) {
+            ble_hs_timer_resched();
+        }
+        return;
+    }
+#endif
 
     switch (status) {
     case 0:
@@ -1374,9 +1595,19 @@ static struct ble_gattc_proc *
 ble_gattc_extract_first_by_conn_cid_op(uint16_t conn_handle, uint16_t cid, uint8_t op)
 {
     struct ble_gattc_proc_list dst_list;
+    struct ble_gattc_proc *proc;
 
     ble_gattc_extract_by_conn_cid_op(conn_handle, cid, op, 1, &dst_list);
-    return STAILQ_FIRST(&dst_list);
+    proc = STAILQ_FIRST(&dst_list);
+
+#if BLE_GATTC_LIST_AT_TX
+    /* Its handler may send the next request. */
+    if (proc != NULL) {
+        ble_gattc_tx_stage(proc);
+    }
+#endif
+
+    return proc;
 }
 
 #if MYNEWT_VAL(BLE_GATTC)
@@ -1427,6 +1658,13 @@ ble_gattc_extract_with_rx_entry(uint16_t conn_handle, uint16_t cid,
     proc = ble_gattc_extract_one(ble_gattc_proc_matches_conn_rx_entry,
                                  &criteria);
     *out_rx_entry = criteria.matching_rx_entry;
+
+#if BLE_GATTC_LIST_AT_TX
+    /* Its handler may send the next request. */
+    if (proc != NULL) {
+        ble_gattc_tx_stage(proc);
+    }
+#endif
 
     return proc;
 }
@@ -1560,6 +1798,9 @@ ble_gattc_resume_procs(void)
         BLE_HS_DBG_ASSERT(resume_cb != NULL);
 
         proc->flags &= ~BLE_GATTC_PROC_F_STALLED;
+#if BLE_GATTC_LIST_AT_TX
+        ble_gattc_tx_stage(proc);
+#endif
         rc = resume_cb(proc);
         ble_gattc_process_status(proc, rc, false);
     }
@@ -1747,6 +1988,11 @@ ble_gattc_error(int status, uint16_t att_handle)
 }
 
 #if MYNEWT_VAL(BLE_GATTC_AUTO_PAIR)
+#if BLE_GATTC_LIST_AT_TX && MYNEWT_VAL(BLE_GATTS)
+static void ble_gatts_indicate_tx_event_flush(struct ble_gattc_proc *proc,
+                                              bool sent);
+#endif
+
 void
 ble_gattc_recover_gatt_proc(uint16_t conn_handle, int enc_status)
 {
@@ -1851,6 +2097,12 @@ ble_gattc_recover_gatt_proc(uint16_t conn_handle, int enc_status)
                                              proc->write_reliable.cb, proc->write_reliable.cb_arg);
 skip_recovery:
                     break;
+#if BLE_GATTC_LIST_AT_TX && MYNEWT_VAL(BLE_GATTS)
+                case BLE_GATT_OP_INDICATE:
+                    /* Not resent; the peer's error proves it went out. */
+                    ble_gatts_indicate_tx_event_flush(proc, true);
+                    break;
+#endif
 		}
             } else {
                 err_cb = ble_gattc_err_dispatch_get(proc_op);
@@ -2048,7 +2300,7 @@ ble_gattc_disc_all_svcs_tx(struct ble_gattc_proc *proc)
     ble_uuid16_t uuid = BLE_UUID16_INIT(BLE_ATT_UUID_PRIMARY_SERVICE);
     int rc;
 
-#if !MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if !BLE_GATTC_PREEMPT_PROTECT
     ble_gattc_dbg_assert_proc_not_inserted(proc);
 #endif
 
@@ -2213,7 +2465,7 @@ ble_gattc_disc_all_svcs(uint16_t conn_handle, ble_gatt_disc_svc_fn *cb,
     proc->disc_all_svcs.cb = cb;
     proc->disc_all_svcs.cb_arg = cb_arg;
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     ble_gattc_proc_preempt_insert(proc);
 #endif
     ble_gattc_log_proc_init("discover all services\n");
@@ -2228,7 +2480,7 @@ done:
         STATS_INC(ble_gattc_stats, disc_all_svcs_fail);
     }
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     if (proc != NULL) {
         ble_gattc_proc_preempt_complete(proc, rc);
         return rc;
@@ -2527,7 +2779,7 @@ ble_gattc_find_inc_svcs_tx(struct ble_gattc_proc *proc)
     ble_uuid16_t uuid = BLE_UUID16_INIT(BLE_ATT_UUID_INCLUDE);
     int rc;
 
-#if !MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if !BLE_GATTC_PREEMPT_PROTECT
     ble_gattc_dbg_assert_proc_not_inserted(proc);
 #endif
 
@@ -2815,7 +3067,7 @@ ble_gattc_find_inc_svcs(uint16_t conn_handle, uint16_t start_handle,
     proc->find_inc_svcs.cb = cb;
     proc->find_inc_svcs.cb_arg = cb_arg;
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     ble_gattc_proc_preempt_insert(proc);
 #endif
     ble_gattc_log_find_inc_svcs(proc);
@@ -2830,7 +3082,7 @@ done:
         STATS_INC(ble_gattc_stats, find_inc_svcs_fail);
     }
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     if (proc != NULL) {
         ble_gattc_proc_preempt_complete(proc, rc);
         return rc;
@@ -2896,7 +3148,7 @@ ble_gattc_disc_all_chrs_tx(struct ble_gattc_proc *proc)
     ble_uuid16_t uuid = BLE_UUID16_INIT(BLE_ATT_UUID_CHARACTERISTIC);
     int rc;
 
-#if !MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if !BLE_GATTC_PREEMPT_PROTECT
     ble_gattc_dbg_assert_proc_not_inserted(proc);
 #endif
 
@@ -3076,7 +3328,7 @@ ble_gattc_disc_all_chrs(uint16_t conn_handle, uint16_t start_handle,
     proc->disc_all_chrs.cb_arg = cb_arg;
 
     ble_gattc_log_disc_all_chrs(proc);
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     ble_gattc_proc_preempt_insert(proc);
 #endif
 
@@ -3090,7 +3342,7 @@ done:
         STATS_INC(ble_gattc_stats, disc_all_chrs_fail);
     }
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     if (proc != NULL) {
         ble_gattc_proc_preempt_complete(proc, rc);
         return rc;
@@ -3156,7 +3408,7 @@ ble_gattc_disc_chr_uuid_tx(struct ble_gattc_proc *proc)
     ble_uuid16_t uuid = BLE_UUID16_INIT(BLE_ATT_UUID_CHARACTERISTIC);
     int rc;
 
-#if !MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if !BLE_GATTC_PREEMPT_PROTECT
     ble_gattc_dbg_assert_proc_not_inserted(proc);
 #endif
 
@@ -3317,7 +3569,7 @@ ble_gattc_disc_chrs_by_uuid(uint16_t conn_handle, uint16_t start_handle,
 
     struct ble_gattc_proc *proc;
     int rc;
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     int preempt_inserted = 0;
 #endif
 
@@ -3346,7 +3598,7 @@ ble_gattc_disc_chrs_by_uuid(uint16_t conn_handle, uint16_t start_handle,
     proc->disc_chr_uuid.cb = cb;
     proc->disc_chr_uuid.cb_arg = cb_arg;
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     ble_gattc_proc_preempt_insert(proc);
     preempt_inserted = 1;
 #endif
@@ -3362,7 +3614,7 @@ done:
         STATS_INC(ble_gattc_stats, disc_chrs_uuid_fail);
     }
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     if (preempt_inserted) {
         ble_gattc_proc_preempt_complete(proc, rc);
         return rc;
@@ -3427,7 +3679,7 @@ ble_gattc_disc_all_dscs_tx(struct ble_gattc_proc *proc)
 {
     int rc;
 
-#if !MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if !BLE_GATTC_PREEMPT_PROTECT
     ble_gattc_dbg_assert_proc_not_inserted(proc);
 #endif
 
@@ -3580,7 +3832,7 @@ ble_gattc_disc_all_dscs(uint16_t conn_handle, uint16_t start_handle,
     proc->disc_all_dscs.cb_arg = cb_arg;
 
     ble_gattc_log_disc_all_dscs(proc);
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     ble_gattc_proc_preempt_insert(proc);
 #endif
 
@@ -3594,7 +3846,7 @@ done:
         STATS_INC(ble_gattc_stats, disc_all_dscs_fail);
     }
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     if (proc != NULL) {
         ble_gattc_proc_preempt_complete(proc, rc);
         return rc;
@@ -4320,7 +4572,7 @@ ble_gattc_read_by_uuid(uint16_t conn_handle, uint16_t start_handle,
 
     struct ble_gattc_proc *proc;
     int rc;
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     int preempt_inserted = 0;
 #endif
 
@@ -4343,7 +4595,7 @@ ble_gattc_read_by_uuid(uint16_t conn_handle, uint16_t start_handle,
     proc->read_uuid.cb = cb;
     proc->read_uuid.cb_arg = cb_arg;
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     ble_gattc_proc_preempt_insert(proc);
     preempt_inserted = 1;
 #endif
@@ -4358,7 +4610,7 @@ done:
         STATS_INC(ble_gattc_stats, read_uuid_fail);
     }
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     if (preempt_inserted) {
         ble_gattc_proc_preempt_complete(proc, rc);
         return rc;
@@ -4427,7 +4679,7 @@ ble_gattc_read_long_tx(struct ble_gattc_proc *proc)
 {
     int rc;
 
-#if !MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if !BLE_GATTC_PREEMPT_PROTECT
     ble_gattc_dbg_assert_proc_not_inserted(proc);
 #endif
 
@@ -4556,7 +4808,7 @@ ble_gattc_read_long(uint16_t conn_handle, uint16_t handle, uint16_t offset,
     proc->read_long.cb = cb;
     proc->read_long.cb_arg = cb_arg;
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     ble_gattc_proc_preempt_insert(proc);
 #endif
     ble_gattc_log_read_long(proc);
@@ -4571,7 +4823,7 @@ done:
         STATS_INC(ble_gattc_stats, read_long_fail);
     }
 
-#if MYNEWT_VAL(BLE_GATTC_PROC_PREEMPTION_PROTECT)
+#if BLE_GATTC_PREEMPT_PROTECT
     if (proc != NULL) {
         ble_gattc_proc_preempt_complete(proc, rc);
         return rc;
@@ -6373,6 +6625,68 @@ ble_gattc_notify(uint16_t conn_handle, uint16_t chr_val_handle)
 /*****************************************************************************
  * $indicate                                                                 *
  *****************************************************************************/
+#if BLE_GATTC_LIST_AT_TX && MYNEWT_VAL(BLE_GATTS)
+/* While the EATT send is in flight, report only if the peer replied. */
+static void
+ble_gatts_indicate_tx_event_flush(struct ble_gattc_proc *proc, bool sent)
+{
+    uint8_t pending;
+
+    pending = proc->flags & BLE_GATTC_PROC_F_TX_EVENT_PENDING;
+    if ((proc->flags & BLE_GATTC_PROC_F_TX_IN_FLIGHT) && !sent) {
+        pending = 0;
+    }
+    proc->flags &= ~(BLE_GATTC_PROC_F_TX_EVENT_PENDING |
+                     BLE_GATTC_PROC_F_TX_IN_FLIGHT);
+
+    if (pending) {
+        ble_gap_notify_tx_event(0, proc->conn_handle,
+                                proc->indicate.chr_val_handle, 1);
+    }
+}
+
+/* Host task only. */
+void
+ble_gatts_indicate_tx_events(void)
+{
+    struct ble_gattc_proc *proc;
+    uint16_t conn_handle;
+    uint16_t chr_val_handle;
+
+#if MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
+    if (ble_gattc_ctx == NULL) {
+        return;
+    }
+#endif
+
+    conn_handle = 0;
+    chr_val_handle = 0;
+
+    while (1) {
+        ble_hs_lock();
+        STAILQ_FOREACH(proc, &ble_gattc_procs, next) {
+            if ((proc->flags & (BLE_GATTC_PROC_F_TX_EVENT_PENDING |
+                                BLE_GATTC_PROC_F_TX_IN_FLIGHT)) ==
+                BLE_GATTC_PROC_F_TX_EVENT_PENDING) {
+                proc->flags &= ~BLE_GATTC_PROC_F_TX_EVENT_PENDING;
+                break;
+            }
+        }
+        if (proc != NULL) {
+            conn_handle = proc->conn_handle;
+            chr_val_handle = proc->indicate.chr_val_handle;
+        }
+        ble_hs_unlock();
+
+        if (proc == NULL) {
+            break;
+        }
+
+        ble_gap_notify_tx_event(0, conn_handle, chr_val_handle, 1);
+    }
+}
+#endif
+
 #if MYNEWT_VAL(BLE_GATTS)
 /**
  * Handles an incoming ATT error response for the specified indication proc.
@@ -6389,6 +6703,11 @@ ble_gatts_indicate_err(struct ble_gattc_proc *proc, int status,
     int rc;
 
     ble_gattc_dbg_assert_proc_not_inserted(proc);
+
+#if BLE_GATTC_LIST_AT_TX
+    /* Any status but ENOTCONN is the peer's reply to the indication. */
+    ble_gatts_indicate_tx_event_flush(proc, status != BLE_HS_ENOTCONN);
+#endif
 
     conn_handle = proc->conn_handle;
     chr_val_handle = proc->indicate.chr_val_handle;
@@ -6433,6 +6752,10 @@ ble_gatts_indicate_tmo(struct ble_gattc_proc *proc)
     BLE_HS_DBG_ASSERT(!ble_hs_locked_by_cur_task());
     ble_gattc_dbg_assert_proc_not_inserted(proc);
 
+#if BLE_GATTC_LIST_AT_TX
+    ble_gatts_indicate_tx_event_flush(proc, false);
+#endif
+
     conn_handle = proc->conn_handle;
     chr_val_handle = proc->indicate.chr_val_handle;
     ble_gatts_set_indicate_teardown_flag(conn_handle, 1);
@@ -6459,6 +6782,10 @@ ble_gatts_indicate_rx_rsp(struct ble_gattc_proc *proc)
     int rc;
 
     ble_gattc_dbg_assert_proc_not_inserted(proc);
+
+#if BLE_GATTC_LIST_AT_TX && MYNEWT_VAL(BLE_GATTS)
+    ble_gatts_indicate_tx_event_flush(proc, true);
+#endif
 
     conn_handle = proc->conn_handle;
     chr_val_handle = proc->indicate.chr_val_handle;
@@ -6496,6 +6823,34 @@ ble_gatts_indicate_fail_notconn(uint16_t conn_handle)
     ble_gattc_fail_procs(conn_handle, BLE_GATT_OP_INDICATE, BLE_HS_ENOTCONN);
 }
 
+#if BLE_GATTC_LIST_AT_TX
+/* Compares pointers only; proc may already be freed. */
+static bool
+ble_gattc_tx_is_staged(struct ble_gattc_proc *proc)
+{
+    struct ble_gattc_proc *cur;
+    bool staged;
+
+    staged = false;
+
+    ble_hs_lock();
+#if MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
+    if (ble_gattc_ctx != NULL)
+#endif
+    {
+        STAILQ_FOREACH(cur, &ble_gattc_tx_procs, tx_next) {
+            if (cur == proc) {
+                staged = cur->tx_task == ble_npl_get_current_task_id();
+                break;
+            }
+        }
+    }
+    ble_hs_unlock();
+
+    return staged;
+}
+#endif
+
 int
 ble_gatts_indicate_custom(uint16_t conn_handle, uint16_t chr_val_handle,
                           struct os_mbuf *txom)
@@ -6506,7 +6861,9 @@ ble_gatts_indicate_custom(uint16_t conn_handle, uint16_t chr_val_handle,
 #endif
 
     struct ble_gattc_proc *proc;
+#if !BLE_GATTC_LIST_AT_TX
     struct ble_hs_conn *conn;
+#endif
     int rc;
 #if MYNEWT_VAL(BLE_GATT_CACHING)
     bool aware;
@@ -6574,6 +6931,7 @@ ble_gatts_indicate_custom(uint16_t conn_handle, uint16_t chr_val_handle,
         goto done;
     }
 
+#if !BLE_GATTC_LIST_AT_TX
     ble_hs_lock();
     conn = ble_hs_conn_find(conn_handle);
     if (conn != NULL) {
@@ -6581,10 +6939,21 @@ ble_gatts_indicate_custom(uint16_t conn_handle, uint16_t chr_val_handle,
         conn->bhc_gatt_svr.indicate_val_handle = chr_val_handle;
     }
     ble_hs_unlock();
+#endif
 
 done:
     if (rc != 0) {
         STATS_INC(ble_gattc_stats, indicate_fail);
+
+#if BLE_GATTC_LIST_AT_TX
+        if (proc != NULL && !ble_gattc_tx_is_staged(proc)) {
+            /* EATT: the host task took and reported it. */
+#if MYNEWT_VAL(BLE_GATTS)
+            ble_hs_notifications_sched();
+#endif
+            return rc;
+        }
+#endif
 
         /* Release resources before notifying the application so a
          * callback-triggered indication can reuse the procedure entry.
@@ -6593,13 +6962,22 @@ done:
         os_mbuf_free_chain(txom);
 
         ble_gap_notify_tx_event(rc, conn_handle, chr_val_handle, 1);
+#if BLE_GATTC_LIST_AT_TX && MYNEWT_VAL(BLE_GATTS)
+        ble_hs_notifications_sched();
+#endif
         return rc;
     }
 
+#if BLE_GATTC_LIST_AT_TX && MYNEWT_VAL(BLE_GATTS)
+    /* The host task reports the status-0 tx event. */
+    ble_gattc_process_status(proc, rc, false);
+    ble_hs_notifications_sched();
+#else
     /* Tell the application that an indication transmission was attempted. */
     ble_gap_notify_tx_event(rc, conn_handle, chr_val_handle, 1);
 
     ble_gattc_process_status(proc, rc, false);
+#endif
 
     return rc;
 }
@@ -6670,6 +7048,15 @@ ble_gattc_rx_err(uint16_t conn_handle, uint16_t cid, uint16_t handle, uint16_t s
              status == BLE_ATT_ERR_INSUFFICIENT_AUTHEN)) {
             rc = ble_gap_security_initiate(conn_handle);
             if (rc == 0) {
+#if BLE_GATTC_LIST_AT_TX
+                ble_hs_lock();
+                ble_gattc_tx_unstage_locked(proc, true);
+#if MYNEWT_VAL(BLE_GATTS)
+                /* The peer's reply proves the request went out. */
+                proc->flags &= ~BLE_GATTC_PROC_F_TX_IN_FLIGHT;
+#endif
+                ble_hs_unlock();
+#endif
                 STAILQ_INSERT_TAIL(&ble_gattc_cached_procs, proc, next);
                 return;
             }
@@ -7289,6 +7676,9 @@ ble_gattc_init(void)
 #endif
 
     STAILQ_INIT(&ble_gattc_procs);
+#if BLE_GATTC_LIST_AT_TX
+    STAILQ_INIT(&ble_gattc_tx_procs);
+#endif
 #if MYNEWT_VAL(BLE_GATTC_AUTO_PAIR)
     STAILQ_INIT(&ble_gattc_cached_procs);
 #endif
@@ -7400,6 +7790,9 @@ ble_gattc_deinit(void)
     os_mempool_unregister(&ble_gattc_proc_pool);
     memset(&ble_gattc_proc_pool, 0, sizeof(ble_gattc_proc_pool));
     STAILQ_INIT(&ble_gattc_procs);
+#if BLE_GATTC_LIST_AT_TX
+    STAILQ_INIT(&ble_gattc_tx_procs);
+#endif
 #if MYNEWT_VAL(BLE_GATTC_AUTO_PAIR)
     STAILQ_INIT(&ble_gattc_cached_procs);
 #endif

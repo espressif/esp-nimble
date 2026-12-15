@@ -1156,6 +1156,10 @@ struct ble_gap_event {
              *     o BLE_HS_ETIMEOUT:   Confirmation (indication ack) never
              *                              received;
              *     o Other return code: Error.
+             *
+             * With BLE_GATTC_REGISTER_BEFORE_TX, an indication's status 0
+             * comes from the host task after ble_gatts_indicate_custom()
+             * returns.
              */
             int status;
 

@@ -2560,7 +2560,10 @@ ble_gatts_rx_indicate_ack(uint16_t conn_handle, uint16_t chr_val_handle)
     ble_hs_lock();
 
     conn = ble_hs_conn_find(conn_handle);
-    BLE_HS_DBG_ASSERT(conn != NULL);
+    if (conn == NULL) {
+        ble_hs_unlock();
+        return BLE_HS_ENOTCONN;
+    }
     if (conn->bhc_gatt_svr.indicate_val_handle == chr_val_handle) {
         /* This acknowledgement is expected. */
         rc = 0;
