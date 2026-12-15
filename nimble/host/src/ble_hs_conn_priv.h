@@ -97,6 +97,10 @@ struct ble_hs_conn {
     uint8_t bhc_connect_delivered : 1;
     uint8_t bhc_deferred_draining : 1;
     uint8_t bhc_deferred_inited : 1;
+    /* The host task has taken a held LL Connection Parameters Request to
+     * answer it, and its Reply or Negative Reply has not returned yet.
+     */
+    uint8_t bhc_param_req_replying : 1;
     uint8_t bhc_deferred_event_cnt;
     uint8_t bhc_deferred_att_cnt;
     uint16_t bhc_deferred_seq;
