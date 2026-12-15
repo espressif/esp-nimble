@@ -55,6 +55,11 @@ struct ble_gap_deferred_event {
     uint8_t enc_bonded;
     struct ble_gap_upd_params upd_peer;
     struct ble_gap_upd_params upd_self;
+    /* BLE_GAP_EVENT_CONN_UPDATE_REQ only: when the Host stops waiting for
+     * BLE_GAP_EVENT_CONNECT and rejects the request, and whether it did.
+     */
+    ble_npl_time_t upd_exp_os_ticks;
+    uint8_t upd_answered;
 };
 
 /**

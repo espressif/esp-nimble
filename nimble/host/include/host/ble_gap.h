@@ -1004,6 +1004,13 @@ struct ble_gap_event {
          * To reject the request, return a non-zero HCI error code.  The value
          * returned is the reject reason given to the controller.
          *
+         * With BLE_DEFER_CONN_EVENTS, a Link-Layer request that arrives
+         * before BLE_GAP_EVENT_CONNECT is held and passed to the application
+         * after that event.  If BLE_GAP_EVENT_CONNECT has not been delivered
+         * within 10 seconds, the host rejects the request itself; the
+         * application is still notified after BLE_GAP_EVENT_CONNECT, but its
+         * return value and 'self_params' are then ignored.
+         *
          * Valid for the following event types:
          *     o BLE_GAP_EVENT_L2CAP_UPDATE_REQ
          *     o BLE_GAP_EVENT_CONN_UPDATE_REQ
