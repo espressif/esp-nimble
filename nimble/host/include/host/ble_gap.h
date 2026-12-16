@@ -1027,9 +1027,11 @@ struct ble_gap_event {
          *       been sent and a few connection events have passed.
          * The rejection itself may be sent up to 8 connection events (at
          * least 100 ms, at most 10 seconds) after the callback returned,
-         * while a data length update that the host started may be open:
-         * after connection, or after ble_gap_set_data_len().  During
-         * that time the peer can start no other Link-Layer procedure.
+         * while a data length update that the host started may be open
+         * (after connection, or after ble_gap_set_data_len()), or while
+         * a connection update started with ble_gap_update_params() is
+         * pending.  During that time the peer can start no other
+         * Link-Layer procedure.
          * Start the local update from that status-0 event, or from a
          * timer that calls again while the result is BLE_HS_EBUSY; never
          * from a BLE_GAP_EVENT_CONN_UPDATE with a non-zero status.  A

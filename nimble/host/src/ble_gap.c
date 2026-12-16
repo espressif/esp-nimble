@@ -1828,18 +1828,25 @@ ble_gap_ll_settle_start(uint16_t conn_handle)
 /**
  * Holds the Negative Reply to a peer's LL Connection Parameters Request
  * that the application has just rejected, if a Data Length Update
- * procedure that the Host started may be open on the connection.
- * ble_gap_param_neg_parked_timer() sends it once that window has closed.
+ * procedure that the Host started may be open on the connection, or if a
+ * connection update that the Host started is pending on it.
+ * ble_gap_param_neg_parked_timer() sends it once the window has closed and
+ * the LE Connection Update Complete event of the local update has come.
  *
  * This works around a Controller defect.  The ESP32 Controller, given a
  * Negative Reply while its own LL_LENGTH_REQ awaits its response, rejects
  * the peer's LL_LENGTH_RSP, and no LE Connection Update started on the link
  * afterwards runs.  The Host sends LE Set Data Length right after
- * BLE_GAP_EVENT_CONNECT, which is when a held request is answered.
+ * BLE_GAP_EVENT_CONNECT, which is when a held request is answered.  Given
+ * a Negative Reply while its own LL_CONNECTION_PARAM_REQ has crossed the
+ * peer's, the same Controller never ends its own procedure and the link
+ * is lost to the LL response timeout: the reply waits for the event that
+ * reports the peer's rejection of the local update.
  *
  * The send-by time is counted from now and never taken from the stored end
  * of the window, so the reply cannot wait longer than one window even if
- * that end is stale.  A positive Reply is never held.
+ * that end is stale or no event comes for the local update.  A positive
+ * Reply is never held.
  *
  * Must be called with the ble_hs lock NOT held.
  *
@@ -1860,8 +1867,10 @@ ble_gap_param_neg_reply_park(uint16_t conn_handle)
 
     ble_hs_lock();
     conn = ble_hs_conn_find(conn_handle);
-    if (conn != NULL && conn->bhc_ll_settling &&
-        (int32_t)(conn->bhc_ll_settle_exp_os_ticks - now) > 0) {
+    if (conn != NULL &&
+        ((conn->bhc_ll_settling &&
+          (int32_t)(conn->bhc_ll_settle_exp_os_ticks - now) > 0) ||
+         ble_gap_update_entry_find(conn_handle, NULL) != NULL)) {
 
         conn->bhc_param_neg_parked = 1;
         conn->bhc_param_req_replying = 0;
@@ -2301,7 +2310,8 @@ ble_gap_param_req_timer(void)
 
 /**
  * Sends each Negative Reply that ble_gap_param_neg_reply_park() held, once
- * the window it was held for has closed, or at its send-by time.
+ * the window it was held for has closed and no local connection update is
+ * pending, or at its send-by time.
  *
  * @return                      The number of ticks until the next held
  *                                  reply is due, or BLE_HS_FOREVER if there
@@ -2331,7 +2341,10 @@ ble_gap_param_neg_parked_timer(void)
                 continue;
             }
 
-            if (conn->bhc_ll_settling) {
+            if (ble_gap_update_entry_find(conn->bhc_handle, NULL) != NULL) {
+                /* ble_gap_rx_update_complete() reschedules the timer. */
+                ticks = conn->bhc_param_exp_os_ticks - now;
+            } else if (conn->bhc_ll_settling) {
                 ticks = conn->bhc_ll_settle_exp_os_ticks - now;
                 ticks = min(ticks,
                             (int32_t)(conn->bhc_param_exp_os_ticks - now));
@@ -3379,6 +3392,11 @@ ble_gap_rx_update_complete(const struct ble_hci_ev_le_subev_conn_upd_complete *e
     int cb_status;
     int call_cb;
     int rc;
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+    bool neg_parked;
+
+    neg_parked = false;
+#endif
 
     STATS_INC(ble_gap_stats, rx_update_complete);
 
@@ -3429,6 +3447,7 @@ ble_gap_rx_update_complete(const struct ble_hci_ev_le_subev_conn_upd_complete *e
             ble_gap_update_entry_find(conn_handle, NULL) == NULL) {
             conn->bhc_param_rem_closing = 0;
         }
+        neg_parked = conn->bhc_param_neg_parked;
 #endif
     }
 
@@ -3439,6 +3458,13 @@ ble_gap_rx_update_complete(const struct ble_hci_ev_le_subev_conn_upd_complete *e
     }
 
     ble_hs_unlock();
+
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+    if (neg_parked) {
+        /* A Negative Reply may have waited for this event. */
+        ble_hs_timer_resched();
+    }
+#endif
 
     if (l2cap_params.itvl_min != 0) {
         rc = ble_l2cap_sig_update(conn_handle, &l2cap_params,
@@ -12281,7 +12307,8 @@ ble_gap_rx_param_req(const struct ble_hci_ev_le_subev_rem_conn_param_req *ev)
  * latency.  This Negative Reply is an answer to a request like any other:
  * ble_gap_update_params() returns BLE_HS_EBUSY until the rejection can be
  * over (see ble_gap_peer_param_req_open()), and the reply is held while a
- * Data Length Update procedure that the Host started may be open (see
+ * Data Length Update procedure that the Host started may be open, or while
+ * a connection update that the Host started is pending (see
  * ble_gap_param_neg_reply_park()).
  *
  * Must be called with the ble_hs lock NOT held.

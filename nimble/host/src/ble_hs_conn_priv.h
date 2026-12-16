@@ -108,7 +108,8 @@ struct ble_hs_conn {
     uint8_t bhc_param_rem_closing : 1;
     /* The application rejected a peer's LL Connection Parameters Request
      * and the Negative Reply is held while a Data Length Update procedure
-     * that the Host started may be open: sent by bhc_param_exp_os_ticks.
+     * that the Host started may be open, or while a connection update that
+     * the Host started is pending: sent by bhc_param_exp_os_ticks.
      */
     uint8_t bhc_param_neg_parked : 1;
     /* The Host is sending or has sent LE Set Data Length and the Data
