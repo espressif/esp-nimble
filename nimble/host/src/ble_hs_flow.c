@@ -35,6 +35,10 @@ static ble_npl_event_fn ble_hs_flow_event_cb;
 #if MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
 typedef struct {
     uint16_t num_completed_pkts;              /* Tracks number of completed packets */
+#if MYNEWT_VAL(BLE_HS_FLOW_CTRL_TX_ON_DISCONNECT)
+    uint16_t num_orphan_pkts;                 /* Freed after their connection was gone */
+    uint16_t orphan_conn_handle;              /* Connection the orphans belonged to */
+#endif
     struct ble_npl_callout flow_timer;        /* Periodic flow timer */
     struct ble_npl_event flow_ev;             /* Event for flow handling */
 #if !MYNEWT_VAL(MP_RUNTIME_ALLOC)
@@ -45,6 +49,10 @@ typedef struct {
 static ble_hs_flow_ctx_t  *ble_hs_flow_ctx;
 
 #define ble_hs_flow_num_completed_pkts   (ble_hs_flow_ctx->num_completed_pkts)
+#if MYNEWT_VAL(BLE_HS_FLOW_CTRL_TX_ON_DISCONNECT)
+#define ble_hs_flow_num_orphan_pkts      (ble_hs_flow_ctx->num_orphan_pkts)
+#define ble_hs_flow_orphan_conn_handle   (ble_hs_flow_ctx->orphan_conn_handle)
+#endif
 #define ble_hs_flow_timer                (ble_hs_flow_ctx->flow_timer)
 #define ble_hs_flow_ev                   (ble_hs_flow_ctx->flow_ev)
 #if !MYNEWT_VAL(MP_RUNTIME_ALLOC)
@@ -57,6 +65,16 @@ static ble_hs_flow_ctx_t  *ble_hs_flow_ctx;
  * immediate event transmission is required.
  */
 static uint16_t ble_hs_flow_num_completed_pkts;
+
+#if MYNEWT_VAL(BLE_HS_FLOW_CTRL_TX_ON_DISCONNECT)
+/**
+ * Buffers freed after their connection was gone, e.g. the fragments of a packet
+ * that was still incomplete at the disconnection.  The controller keeps counting
+ * them as in use until they are reported.
+ */
+static uint16_t ble_hs_flow_num_orphan_pkts;
+static uint16_t ble_hs_flow_orphan_conn_handle;
+#endif
 
 /** Periodically sends number-of-completed-packets events.  */
 static struct ble_npl_callout ble_hs_flow_timer;
@@ -85,6 +103,59 @@ ble_hs_flow_mbuf_index(const struct os_mbuf *om)
     }
 
     return idx;
+}
+#endif
+
+#if MYNEWT_VAL(BLE_HS_FLOW_CTRL_TX_ON_DISCONNECT)
+static int
+ble_hs_flow_tx_orphan_pkts(void)
+{
+    uint8_t buf[
+        sizeof(struct ble_hci_cb_host_num_comp_pkts_cp) +
+        sizeof(struct ble_hci_cb_host_num_comp_pkts_entry)
+    ];
+    struct ble_hci_cb_host_num_comp_pkts_cp *cmd = (void *) buf;
+    int rc;
+
+    BLE_HS_DBG_ASSERT(ble_hs_locked_by_cur_task());
+
+    if (ble_hs_flow_num_orphan_pkts == 0) {
+        return 0;
+    }
+
+    cmd->handles = 1;
+    cmd->h[0].handle = htole16(ble_hs_flow_orphan_conn_handle);
+    cmd->h[0].count = htole16(ble_hs_flow_num_orphan_pkts);
+
+    rc = ble_hs_hci_cmd_tx_no_rsp(
+        BLE_HCI_OP(BLE_HCI_OGF_CTLR_BASEBAND,
+                   BLE_HCI_OCF_CB_HOST_NUM_COMP_PKTS),
+        buf, sizeof(buf));
+    if (rc == 0) {
+        ble_hs_flow_num_orphan_pkts = 0;
+    }
+
+    return rc;
+}
+
+static void
+ble_hs_flow_add_orphan_pkt(uint16_t conn_handle)
+{
+    int rc;
+
+    BLE_HS_DBG_ASSERT(ble_hs_locked_by_cur_task());
+
+    if (ble_hs_flow_orphan_conn_handle != conn_handle) {
+        rc = ble_hs_flow_tx_orphan_pkts();
+        if (rc != 0) {
+            ble_hs_sched_reset(rc);
+            return;
+        }
+        ble_hs_flow_orphan_conn_handle = conn_handle;
+    }
+
+    ble_hs_flow_num_orphan_pkts++;
+    ble_npl_eventq_put(ble_hs_evq_get(), &ble_hs_flow_ev);
 }
 #endif
 
@@ -142,6 +213,13 @@ ble_hs_flow_event_cb(struct ble_npl_event *ev)
     int rc;
 
     ble_hs_lock();
+
+#if MYNEWT_VAL(BLE_HS_FLOW_CTRL_TX_ON_DISCONNECT)
+    rc = ble_hs_flow_tx_orphan_pkts();
+    if (rc != 0) {
+        ble_hs_sched_reset(rc);
+    }
+#endif
 
     if (ble_hs_flow_num_completed_pkts > 0) {
         uint16_t snapshot = ble_hs_flow_num_completed_pkts;
@@ -235,8 +313,12 @@ ble_hs_flow_acl_free(struct os_mempool_ext *mpe, void *data, void *arg)
     if (conn != NULL) {
         ble_hs_flow_inc_completed_pkts(conn);
     } else {
+#if MYNEWT_VAL(BLE_HS_FLOW_CTRL_TX_ON_DISCONNECT)
+        ble_hs_flow_add_orphan_pkt(conn_handle);
+#else
         BLE_HS_LOG(INFO, "ACL free: connection not found; "
                    "conn_handle=0x%04x; flow credit may be lost\n", conn_handle);
+#endif
     }
 
     ble_hs_unlock_nested();
@@ -343,6 +425,9 @@ ble_hs_flow_startup(void)
 
     /* Flow control successfully enabled. */
     ble_hs_flow_num_completed_pkts = 0;
+#if MYNEWT_VAL(BLE_HS_FLOW_CTRL_TX_ON_DISCONNECT)
+    ble_hs_flow_num_orphan_pkts = 0;
+#endif
 #if SOC_ESP_NIMBLE_CONTROLLER && CONFIG_BT_CONTROLLER_ENABLED
     ble_hci_trans_set_acl_free_cb(ble_hs_flow_acl_free, NULL);
 #else
