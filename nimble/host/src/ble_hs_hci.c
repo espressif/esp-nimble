@@ -319,6 +319,7 @@ static uint8_t ble_hs_hci_initialized;
 #if CONFIG_BT_NIMBLE_LEGACY_VHCI_ENABLE
 #define BLE_HS_HCI_FRAG_DATABUF_SIZE    \
     (BLE_ACL_MAX_PKT_SIZE +             \
+     1 +                                 \
      BLE_HCI_DATA_HDR_SZ +              \
      sizeof (struct os_mbuf_pkthdr) +   \
      sizeof (struct ble_mbuf_hdr) +     \
@@ -326,6 +327,7 @@ static uint8_t ble_hs_hci_initialized;
 #else
 #define BLE_HS_HCI_FRAG_DATABUF_SIZE    \
      (BLE_ACL_MAX_PKT_SIZE +            \
+      1 +                                \
       BLE_HCI_DATA_HDR_SZ +             \
       BLE_HS_CTRL_DATA_HDR_SZ +         \
       sizeof (struct os_mbuf_pkthdr) +  \
@@ -858,9 +860,9 @@ ble_hs_hci_frag_alloc(uint16_t frag_size, void *arg)
 #endif
     if (om != NULL) {
 #if CONFIG_BT_NIMBLE_LEGACY_VHCI_ENABLE
-        om->om_data += BLE_HCI_DATA_HDR_SZ;
+        om->om_data += 1 + BLE_HCI_DATA_HDR_SZ;
 #else
-        om->om_data += BLE_HCI_DATA_HDR_SZ + BLE_HS_CTRL_DATA_HDR_SZ;
+        om->om_data += 1 + BLE_HCI_DATA_HDR_SZ + BLE_HS_CTRL_DATA_HDR_SZ;
 #endif
         return om;
     }
