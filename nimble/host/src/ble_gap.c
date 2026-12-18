@@ -1594,7 +1594,7 @@ ble_gap_param_req_claim(uint16_t conn_handle)
  *       an answer;
  *     o the host task has taken it and the Reply or Negative Reply has not
  *       returned yet;
- *     o the application rejected it and the Negative Reply is held
+ *     o it was rejected and the Negative Reply is held
  *       (ble_gap_param_neg_reply_park());
  *     o the Reply returned 0 and the peer's update has not been reported
  *       by an LE Connection Update Complete event (bounded by
@@ -1811,7 +1811,7 @@ ble_gap_ll_settle_cmd_end(uint16_t conn_handle, int rc)
 
 /**
  * Holds the Negative Reply to a peer's LL Connection Parameters Request
- * that the application has just rejected, if an LE Set Data Length command
+ * that has just been rejected, if an LE Set Data Length command
  * of the Host is in flight on the connection or the Data Length Update
  * procedure that it started may be open, or if a connection update that
  * the Host started is pending on it.  ble_gap_param_neg_parked_timer()
@@ -2223,7 +2223,10 @@ ble_gap_param_req_unclaim(uint16_t conn_handle)
  * application and sends no second reply.  Once CONNECT is delivered the drain
  * answers the request instead, and a request whose connection ends first is
  * freed with it, unanswered.  If the Negative Reply fails, the request is
- * given back to the drain with a new deadline.
+ * given back to the drain with a new deadline.  The reply is held as the
+ * application's would be (ble_gap_param_neg_reply_park()) if a procedure
+ * that the Host started is open on the link, which before CONNECT can only
+ * be one an application started on a handle it found by other means.
  *
  * @return                      The number of ticks until the next deadline,
  *                                  or BLE_HS_FOREVER if there is none.
@@ -2282,6 +2285,12 @@ ble_gap_param_req_timer(void)
                        "ble_gap_param_req_timer: CONNECT not delivered in "
                        "time; rejecting conn param request; conn=%u\n",
                        conn_handle);
+            if (ble_gap_param_neg_reply_park(conn_handle)) {
+                /* A procedure that the Host started is open: see
+                 * ble_gap_param_neg_reply_park().
+                 */
+                continue;
+            }
             rc = ble_gap_tx_param_neg_reply(conn_handle, BLE_ERR_CONN_PARMS);
             if (rc != 0) {
                 BLE_HS_LOG(WARN,
@@ -12260,6 +12269,9 @@ ble_gap_rx_param_req(const struct ble_hci_ev_le_subev_rem_conn_param_req *ev)
                            conn_handle);
                 if (!ble_gap_connect_delivered(conn_handle)) {
                     ble_gap_param_req_claim(conn_handle);
+                    if (ble_gap_param_neg_reply_park(conn_handle)) {
+                        return;
+                    }
                     rc = ble_gap_tx_param_neg_reply(conn_handle,
                                                     BLE_ERR_CONN_PARMS);
                     if (rc != 0) {
