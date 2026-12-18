@@ -2204,14 +2204,23 @@ static const struct ble_gap_upd_params ble_gap_test_stall_params = {
     .max_ce_len = 456,
 };
 
+/** The update goes out over the LL; we are the central. */
+#define BLE_GAP_TEST_STALL_LL_CENTRAL       0
 /**
- * Connects on handle 2 and starts an update that the Controller takes
- * (Command Status 0).  With l2cap set, the peer lacks the LL feature, we are
- * the peripheral, and the update goes out as an L2CAP request whose
- * identifier is returned.
+ * The peer lacks the LL feature and we are the peripheral: the update goes
+ * out as an L2CAP request.
+ */
+#define BLE_GAP_TEST_STALL_L2CAP            1
+/** The update goes out over the LL; we are the peripheral. */
+#define BLE_GAP_TEST_STALL_LL_PERIPHERAL    2
+
+/**
+ * Connects on handle 2 and starts an update in one of the modes above.  Over
+ * the LL the Controller takes it (Command Status 0); over L2CAP the identifier
+ * of the request is returned.
  */
 static uint8_t
-ble_gap_test_util_stall_start(struct ble_gap_upd_params *params, int l2cap)
+ble_gap_test_util_stall_start(struct ble_gap_upd_params *params, int mode)
 {
     struct ble_l2cap_sig_update_params l2cap_params;
     struct ble_hs_conn *conn;
@@ -2225,28 +2234,31 @@ ble_gap_test_util_stall_start(struct ble_gap_upd_params *params, int l2cap)
     *params = ble_gap_test_stall_params;
     id = 0;
 
-    if (l2cap) {
+    if (mode == BLE_GAP_TEST_STALL_L2CAP) {
         ble_hs_test_util_create_conn_feat(2, peer_addr,
                                           BLE_HS_TEST_CONN_FEAT_NO_CONN_PARAM,
                                           ble_gap_test_util_stall_cb, NULL);
-
-        ble_hs_lock();
-        conn = ble_hs_conn_find(2);
-        TEST_ASSERT_FATAL(conn != NULL);
-        conn->bhc_flags &= ~BLE_HS_CONN_F_MASTER;
-        ble_hs_unlock();
     } else {
         ble_hs_test_util_create_conn(2, peer_addr,
                                      ble_gap_test_util_stall_cb, NULL);
     }
 
+    if (mode != BLE_GAP_TEST_STALL_LL_CENTRAL) {
+        ble_hs_lock();
+        conn = ble_hs_conn_find(2);
+        TEST_ASSERT_FATAL(conn != NULL);
+        conn->bhc_flags &= ~BLE_HS_CONN_F_MASTER;
+        ble_hs_unlock();
+    }
+
     /* Only the update's events count. */
     ble_gap_test_util_stall_reset();
 
-    rc = ble_hs_test_util_conn_update(2, params, l2cap ? 0xFF : 0);
+    rc = ble_hs_test_util_conn_update(
+        2, params, mode == BLE_GAP_TEST_STALL_L2CAP ? 0xFF : 0);
     TEST_ASSERT_FATAL(rc == 0);
 
-    if (l2cap) {
+    if (mode == BLE_GAP_TEST_STALL_L2CAP) {
         l2cap_params.itvl_min = params->itvl_min;
         l2cap_params.itvl_max = params->itvl_max;
         l2cap_params.slave_latency = params->latency;
@@ -3095,7 +3107,7 @@ TEST_CASE_SELF(ble_gap_test_case_update_stalled_reported)
 {
     struct ble_gap_upd_params params;
 
-    ble_gap_test_util_stall_start(&params, 0);
+    ble_gap_test_util_stall_start(&params, BLE_GAP_TEST_STALL_LL_CENTRAL);
     ble_gap_test_util_stall_expire();
 
     /* No Disconnect, nor any other command, was sent. */
@@ -3119,7 +3131,7 @@ TEST_CASE_SELF(ble_gap_test_case_update_after_stall_accepted)
     int rc;
 
     /* A new update after the report. */
-    ble_gap_test_util_stall_start(&params, 0);
+    ble_gap_test_util_stall_start(&params, BLE_GAP_TEST_STALL_LL_CENTRAL);
     ble_gap_test_util_stall_expire();
     TEST_ASSERT(ble_hs_test_util_hci_out_first() == NULL);
 
@@ -3134,7 +3146,7 @@ TEST_CASE_SELF(ble_gap_test_case_update_after_stall_accepted)
     /* A new update from inside the callback of the report: the entry is
      * freed before the callback runs.
      */
-    ble_gap_test_util_stall_start(&params, 0);
+    ble_gap_test_util_stall_start(&params, BLE_GAP_TEST_STALL_LL_CENTRAL);
     ble_gap_test_stall_again_params = &again;
     ble_gap_test_util_stall_expire();
 
@@ -3153,7 +3165,7 @@ TEST_CASE_SELF(ble_gap_test_case_update_complete_after_stall)
     int rc;
 
     /* The update completes late: a second event with its result. */
-    ble_gap_test_util_stall_start(&params, 0);
+    ble_gap_test_util_stall_start(&params, BLE_GAP_TEST_STALL_LL_CENTRAL);
     ble_gap_test_util_stall_expire();
 
     os_time_advance(5 * OS_TICKS_PER_SEC);
@@ -3167,7 +3179,7 @@ TEST_CASE_SELF(ble_gap_test_case_update_complete_after_stall)
     TEST_ASSERT(desc.supervision_timeout == params.supervision_timeout);
 
     /* The Controller gives the update up late, with an error. */
-    ble_gap_test_util_stall_start(&params, 0);
+    ble_gap_test_util_stall_start(&params, BLE_GAP_TEST_STALL_LL_CENTRAL);
     ble_gap_test_util_stall_expire();
 
     ble_gap_test_util_rx_update_complete(BLE_ERR_REM_USER_CONN_TERM, &params);
@@ -3189,7 +3201,7 @@ TEST_CASE_SELF(ble_gap_test_case_update_stalled_l2cap_accepted)
     uint8_t id;
     int rc;
 
-    id = ble_gap_test_util_stall_start(&params, 1);
+    id = ble_gap_test_util_stall_start(&params, BLE_GAP_TEST_STALL_L2CAP);
 
     /* The peer accepts over L2CAP and then never updates the connection. */
     ble_hs_test_util_rx_l2cap_update_rsp(
@@ -3220,11 +3232,78 @@ TEST_CASE_SELF(ble_gap_test_case_update_stalled_l2cap_accepted)
     ble_hs_test_util_assert_mbufs_freed(NULL);
 }
 
+TEST_CASE_SELF(ble_gap_test_case_update_stalled_l2cap_fallback)
+{
+    struct ble_l2cap_sig_update_params l2cap_params;
+    struct ble_gap_upd_params params;
+    struct ble_gap_conn_desc desc;
+    int32_t ticks;
+    uint8_t id;
+    int rc;
+
+    ble_gap_test_util_stall_start(&params, BLE_GAP_TEST_STALL_LL_PERIPHERAL);
+
+    /* At 5 s the peer turns the LL procedure down: we are the peripheral, so
+     * the update moves to an L2CAP request and its 40 s start again.
+     */
+    os_time_advance(5 * OS_TICKS_PER_SEC);
+    ble_gap_test_util_rx_update_complete(BLE_ERR_UNSUPP_REM_FEATURE, &params);
+    TEST_ASSERT(ble_gap_test_stall_upd_cnt == 0);
+    TEST_ASSERT(ble_gap_dbg_update_active(2));
+
+    l2cap_params.itvl_min = params.itvl_min;
+    l2cap_params.itvl_max = params.itvl_max;
+    l2cap_params.slave_latency = params.latency;
+    l2cap_params.timeout_multiplier = params.supervision_timeout;
+    id = ble_hs_test_util_verify_tx_l2cap_update_req(&l2cap_params);
+
+    /* The peer accepts and then never updates the connection. */
+    ble_hs_test_util_rx_l2cap_update_rsp(
+        2, id, BLE_L2CAP_SIG_UPDATE_RSP_RESULT_ACCEPT);
+    TEST_ASSERT(ble_gap_test_stall_upd_cnt == 0);
+    TEST_ASSERT(ble_gap_dbg_update_active(2));
+
+    /* 40 s after the call: no report, the update is still tracked. */
+    ble_hs_test_util_hci_out_clear();
+    os_time_advance(35 * OS_TICKS_PER_SEC);
+    ticks = ble_gap_timer();
+    ble_l2cap_sig_timer();
+    TEST_ASSERT(ble_gap_test_stall_upd_cnt == 0);
+    TEST_ASSERT(ble_gap_dbg_update_active(2));
+    TEST_ASSERT(ticks > 4 * OS_TICKS_PER_SEC &&
+                ticks <= 5 * OS_TICKS_PER_SEC);
+
+    /* 44 s: still nothing. */
+    os_time_advance(4 * OS_TICKS_PER_SEC);
+    ble_gap_timer();
+    ble_l2cap_sig_timer();
+    TEST_ASSERT(ble_gap_test_stall_upd_cnt == 0);
+    TEST_ASSERT(ble_gap_dbg_update_active(2));
+
+    /* 45 s, 40 s after the fallback: the report. */
+    os_time_advance(1 * OS_TICKS_PER_SEC);
+    ble_gap_timer();
+    ble_l2cap_sig_timer();
+
+    TEST_ASSERT(ble_gap_test_stall_upd_cnt == 1);
+    TEST_ASSERT(ble_gap_test_stall_upd_status[0] == BLE_HS_ETIMEOUT_HCI);
+    TEST_ASSERT(!ble_gap_dbg_update_active(2));
+
+    /* The link is kept and nothing was sent to the Controller. */
+    TEST_ASSERT(ble_hs_test_util_hci_out_first() == NULL);
+    rc = ble_gap_conn_find(2, &desc);
+    TEST_ASSERT_FATAL(rc == 0);
+    TEST_ASSERT(desc.conn_itvl == BLE_GAP_INITIAL_CONN_ITVL_MAX);
+    TEST_ASSERT(ble_gap_test_stall_disc_cnt == 0);
+
+    ble_hs_test_util_assert_mbufs_freed(NULL);
+}
+
 TEST_CASE_SELF(ble_gap_test_case_update_stalled_then_disconnect)
 {
     struct ble_gap_upd_params params;
 
-    ble_gap_test_util_stall_start(&params, 0);
+    ble_gap_test_util_stall_start(&params, BLE_GAP_TEST_STALL_LL_CENTRAL);
     ble_gap_test_util_stall_expire();
 
     /* The entry is gone, so the end of the link reports no update. */
@@ -3245,7 +3324,7 @@ TEST_CASE_SELF(ble_gap_test_case_update_stalled_not_reported)
     struct ble_gap_conn_desc desc;
     int rc;
 
-    ble_gap_test_util_stall_start(&params, 0);
+    ble_gap_test_util_stall_start(&params, BLE_GAP_TEST_STALL_LL_CENTRAL);
 
     /* 39 seconds: nothing, and the Host still tracks the update. */
     os_time_advance(39 * OS_TICKS_PER_SEC);
@@ -3290,7 +3369,7 @@ TEST_CASE_SELF(ble_gap_test_case_update_complete_in_time_no_report)
 {
     struct ble_gap_upd_params params;
 
-    ble_gap_test_util_stall_start(&params, 0);
+    ble_gap_test_util_stall_start(&params, BLE_GAP_TEST_STALL_LL_CENTRAL);
 
     os_time_advance(1 * OS_TICKS_PER_SEC);
     ble_gap_test_util_rx_update_complete(0, &params);
@@ -3309,7 +3388,7 @@ TEST_CASE_SELF(ble_gap_test_case_update_l2cap_sig_timeout_unchanged)
 {
     struct ble_gap_upd_params params;
 
-    ble_gap_test_util_stall_start(&params, 1);
+    ble_gap_test_util_stall_start(&params, BLE_GAP_TEST_STALL_L2CAP);
 
     /* The L2CAP request is never answered.  29 seconds: nothing. */
     os_time_advance(29 * OS_TICKS_PER_SEC);
@@ -3341,7 +3420,7 @@ TEST_CASE_SELF(ble_gap_test_case_update_disconnect_before_stall)
 {
     struct ble_gap_upd_params params;
 
-    ble_gap_test_util_stall_start(&params, 0);
+    ble_gap_test_util_stall_start(&params, BLE_GAP_TEST_STALL_LL_CENTRAL);
 
     /* The link ends at 10 s: the update is reported with that reason. */
     os_time_advance(10 * OS_TICKS_PER_SEC);
@@ -3481,6 +3560,7 @@ TEST_SUITE(ble_gap_test_suite_timeout)
     ble_gap_test_case_update_after_stall_accepted();
     ble_gap_test_case_update_complete_after_stall();
     ble_gap_test_case_update_stalled_l2cap_accepted();
+    ble_gap_test_case_update_stalled_l2cap_fallback();
     ble_gap_test_case_update_stalled_then_disconnect();
 #else
     ble_gap_test_case_update_stalled_not_reported();
