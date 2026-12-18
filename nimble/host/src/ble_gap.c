@@ -3422,6 +3422,15 @@ ble_gap_rx_update_complete(const struct ble_hci_ev_le_subev_conn_upd_complete *e
         switch (ev->status) {
         case 0:
             /* Connection successfully updated. */
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS) && MYNEWT_VAL(BLE_CONN_SUBRATING)
+            /* A new interval resets the subrate factor to 1 at the instant
+             * (Vol 6 Part B §5.1.1), and no LE Subrate Change event reports
+             * it.
+             */
+            if (le16toh(ev->conn_itvl) != conn->bhc_itvl) {
+                conn->bhc_subrated = 0;
+            }
+#endif
             conn->bhc_itvl = le16toh(ev->conn_itvl);
             conn->bhc_latency = le16toh(ev->conn_latency);
             conn->bhc_supervision_timeout = le16toh(ev->supervision_timeout);
