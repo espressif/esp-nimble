@@ -169,6 +169,8 @@ void ble_gap_rx_update_complete(const struct ble_hci_ev_le_subev_conn_upd_comple
 void ble_gap_rx_param_req(const struct ble_hci_ev_le_subev_rem_conn_param_req *ev);
 #if NIMBLE_BLE_CONNECT && MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
 int ble_gap_rx_param_req_invalid(uint16_t conn_handle);
+void ble_gap_ll_settle_cmd_begin(uint16_t conn_handle);
+void ble_gap_ll_settle_cmd_end(uint16_t conn_handle, int rc);
 #endif
 int ble_gap_rx_l2cap_update_req(uint16_t conn_handle,
                                 struct ble_gap_upd_params *params);

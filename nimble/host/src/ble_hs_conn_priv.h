@@ -107,12 +107,13 @@ struct ble_hs_conn {
      */
     uint8_t bhc_param_rem_closing : 1;
     /* The application rejected a peer's LL Connection Parameters Request
-     * and the Negative Reply is held while a Data Length Update procedure
-     * that the Host started may be open, or while a connection update that
+     * and the Negative Reply is held while an LE Set Data Length command of
+     * the Host is in flight or the Data Length Update procedure that it
+     * started may be open, or while a connection update that
      * the Host started is pending: sent by bhc_param_exp_os_ticks.
      */
     uint8_t bhc_param_neg_parked : 1;
-    /* The Host is sending or has sent LE Set Data Length and the Data
+    /* An LE Set Data Length command of the Host returned 0 and the Data
      * Length Update procedure may be open: until
      * bhc_ll_settle_exp_os_ticks.
      */
@@ -121,6 +122,10 @@ struct ble_hs_conn {
     /* The connection has a subrate factor above 1. */
     uint8_t bhc_subrated : 1;
 #endif
+    /* LE Set Data Length commands of the Host for this connection that
+     * have not returned yet, from any task.
+     */
+    uint8_t bhc_ll_settle_cmds;
     uint8_t bhc_deferred_event_cnt;
     uint8_t bhc_deferred_att_cnt;
     uint16_t bhc_deferred_seq;

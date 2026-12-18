@@ -171,9 +171,19 @@ ble_hs_hci_util_set_data_len(uint16_t conn_handle, uint16_t tx_octets,
     cmd.tx_octets = htole16(tx_octets);
     cmd.tx_time = htole16(tx_time);
 
+#if NIMBLE_BLE_CONNECT && MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+    /* For every caller: a Negative Reply to a peer's LL Connection
+     * Parameters Request is held while this command is in flight and while
+     * the Data Length Update procedure it starts may be open.
+     */
+    ble_gap_ll_settle_cmd_begin(conn_handle);
+#endif
     rc = ble_hs_hci_cmd_tx(BLE_HCI_OP(BLE_HCI_OGF_LE,
                                       BLE_HCI_OCF_LE_SET_DATA_LEN),
                            &cmd, sizeof(cmd), &rsp, sizeof(rsp));
+#if NIMBLE_BLE_CONNECT && MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+    ble_gap_ll_settle_cmd_end(conn_handle, rc);
+#endif
     if (rc != 0) {
         return rc;
     }

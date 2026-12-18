@@ -1727,111 +1727,81 @@ ble_gap_ll_settle_ticks(const struct ble_hs_conn *conn)
 }
 
 /**
- * Opens the data length window of a connection before an LE Set Data
- * Length command that a task other than the Host's may send.  The host
- * task can decide a rejection while that command is in flight, and its
- * Negative Reply would follow the command at once: with the window open
- * already, ble_gap_param_neg_reply_park() holds it.  The caller then
- * calls ble_gap_ll_settle_start() if the command returned 0, and
- * ble_gap_ll_settle_restore() otherwise.
+ * Records that an LE Set Data Length command of the Host for a connection
+ * is about to be sent.  Called by ble_hs_hci_util_set_data_len(), so for
+ * every caller and on any task.  The host task can decide a rejection while
+ * the command is in flight, and a Negative Reply sent then would follow the
+ * command at once, with the Data Length Update procedure open: until
+ * ble_gap_ll_settle_cmd_end(), ble_gap_param_neg_reply_park() holds the
+ * reply and ble_gap_param_neg_parked_timer() does not send it.  The command
+ * returns within the HCI command timeout.
  *
  * Must be called with the ble_hs lock NOT held.
  *
  * @param conn_handle  Connection handle.
- * @param out_exp      On return, the end of the window that was open
- *                         before, if one was.
- *
- * @return             true if a window was open before; false otherwise.
  */
-static bool
-ble_gap_ll_settle_open(uint16_t conn_handle, ble_npl_time_t *out_exp)
+void
+ble_gap_ll_settle_cmd_begin(uint16_t conn_handle)
 {
     struct ble_hs_conn *conn;
-    bool was_open;
-
-    was_open = false;
-    *out_exp = 0;
 
     ble_hs_lock();
     conn = ble_hs_conn_find(conn_handle);
-    if (conn != NULL) {
-        was_open = conn->bhc_ll_settling;
-        *out_exp = conn->bhc_ll_settle_exp_os_ticks;
-
-        conn->bhc_ll_settling = 1;
-        conn->bhc_ll_settle_exp_os_ticks = ble_npl_time_get() +
-                                           ble_gap_ll_settle_ticks(conn);
+    if (conn != NULL && conn->bhc_ll_settle_cmds < UINT8_MAX) {
+        conn->bhc_ll_settle_cmds++;
     }
     ble_hs_unlock();
-
-    return was_open;
 }
 
 /**
- * Puts back the data length window that ble_gap_ll_settle_open() replaced,
- * after an LE Set Data Length command that failed and so started no
- * procedure.
+ * Records that an LE Set Data Length command of the Host for a connection
+ * has returned.  If the Controller took it, a Data Length Update procedure
+ * may now be open: the data length window runs from now, and an open
+ * window that ends later is kept.  A command that failed leaves the window
+ * as it was.
  *
  * Must be called with the ble_hs lock NOT held.
  *
  * @param conn_handle  Connection handle.
- * @param was_open     What ble_gap_ll_settle_open() returned.
- * @param exp          The end of the window it gave.
+ * @param rc           The result of the command.
  */
-static void
-ble_gap_ll_settle_restore(uint16_t conn_handle, bool was_open,
-                          ble_npl_time_t exp)
+void
+ble_gap_ll_settle_cmd_end(uint16_t conn_handle, int rc)
 {
     struct ble_hs_conn *conn;
+    ble_npl_time_t exp;
 
     ble_hs_lock();
     conn = ble_hs_conn_find(conn_handle);
     if (conn != NULL) {
-        conn->bhc_ll_settling = was_open;
-        conn->bhc_ll_settle_exp_os_ticks = exp;
+        if (conn->bhc_ll_settle_cmds > 0) {
+            conn->bhc_ll_settle_cmds--;
+        }
+        if (rc == 0) {
+            exp = ble_npl_time_get() + ble_gap_ll_settle_ticks(conn);
+            if (!conn->bhc_ll_settling ||
+                (int32_t)(exp - conn->bhc_ll_settle_exp_os_ticks) > 0) {
+                conn->bhc_ll_settling = 1;
+                conn->bhc_ll_settle_exp_os_ticks = exp;
+            }
+        }
     }
     ble_hs_unlock();
 
-    /* A Negative Reply held for the window that is gone is now due, and
-     * ble_gap_param_req_bound_timer() ends a window that was put back.
+    /* A Negative Reply held for the command may now be due, and
+     * ble_gap_param_req_bound_timer() ends the window.
      */
     ble_hs_timer_resched();
 }
 
 /**
- * Records that an LE Set Data Length command of the Host returned 0 on a
- * connection: the Controller may now have a Data Length Update procedure
- * open.
- *
- * Must be called with the ble_hs lock NOT held.
- *
- * @param conn_handle  Connection handle.
- */
-static void
-ble_gap_ll_settle_start(uint16_t conn_handle)
-{
-    struct ble_hs_conn *conn;
-
-    ble_hs_lock();
-    conn = ble_hs_conn_find(conn_handle);
-    if (conn != NULL) {
-        conn->bhc_ll_settling = 1;
-        conn->bhc_ll_settle_exp_os_ticks = ble_npl_time_get() +
-                                           ble_gap_ll_settle_ticks(conn);
-    }
-    ble_hs_unlock();
-
-    /* ble_gap_param_req_bound_timer() ends the window. */
-    ble_hs_timer_resched();
-}
-
-/**
  * Holds the Negative Reply to a peer's LL Connection Parameters Request
- * that the application has just rejected, if a Data Length Update
- * procedure that the Host started may be open on the connection, or if a
- * connection update that the Host started is pending on it.
- * ble_gap_param_neg_parked_timer() sends it once the window has closed and
- * the LE Connection Update Complete event of the local update has come.
+ * that the application has just rejected, if an LE Set Data Length command
+ * of the Host is in flight on the connection or the Data Length Update
+ * procedure that it started may be open, or if a connection update that
+ * the Host started is pending on it.  ble_gap_param_neg_parked_timer()
+ * sends it once the command has returned, the window has closed and the LE
+ * Connection Update Complete event of the local update has come.
  *
  * This works around a Controller defect.  The ESP32 Controller, given a
  * Negative Reply while its own LL_LENGTH_REQ awaits its response, rejects
@@ -1845,8 +1815,9 @@ ble_gap_ll_settle_start(uint16_t conn_handle)
  *
  * The send-by time is counted from now and never taken from the stored end
  * of the window, so the reply cannot wait longer than one window even if
- * that end is stale or no event comes for the local update.  A positive
- * Reply is never held.
+ * that end is stale or no event comes for the local update; only an LE Set
+ * Data Length command still in flight holds it past that time, until the
+ * command returns.  A positive Reply is never held.
  *
  * Must be called with the ble_hs lock NOT held.
  *
@@ -1868,7 +1839,8 @@ ble_gap_param_neg_reply_park(uint16_t conn_handle)
     ble_hs_lock();
     conn = ble_hs_conn_find(conn_handle);
     if (conn != NULL &&
-        ((conn->bhc_ll_settling &&
+        (conn->bhc_ll_settle_cmds > 0 ||
+         (conn->bhc_ll_settling &&
           (int32_t)(conn->bhc_ll_settle_exp_os_ticks - now) > 0) ||
          ble_gap_update_entry_find(conn_handle, NULL) != NULL)) {
 
@@ -2338,6 +2310,14 @@ ble_gap_param_neg_parked_timer(void)
              conn = SLIST_NEXT(conn, bhc_next)) {
 
             if (!conn->bhc_param_neg_parked) {
+                continue;
+            }
+
+            if (conn->bhc_ll_settle_cmds > 0) {
+                /* Not even at the send-by time: the reply would follow the
+                 * command as soon as it returns.  ble_gap_ll_settle_cmd_end()
+                 * reschedules the timer.
+                 */
                 continue;
             }
 
@@ -5519,21 +5499,14 @@ ble_gap_event_connect_call(uint16_t conn_handle, int status)
 #endif
 
     if (status == 0) {
-#if NIMBLE_BLE_CONNECT && MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
-        /* The drain that answers a held LL Connection Parameters Request
-         * is queued and runs after this command: a rejection waits for
-         * the Data Length Update procedure that it starts.
+        /* With BLE_DEFER_CONN_EVENTS, the drain that answers a held LL
+         * Connection Parameters Request is queued and runs after this
+         * command: a rejection waits for the Data Length Update procedure
+         * that it starts (ble_gap_ll_settle_cmd_end()).
          */
-        if (ble_hs_hci_util_set_data_len(
-                handle, BLE_HCI_SUGG_DEF_DATALEN_TX_OCTETS_MAX,
-                BLE_HCI_SUGG_DEF_DATALEN_TX_TIME_MAX) == 0) {
-            ble_gap_ll_settle_start(handle);
-        }
-#else
         ble_hs_hci_util_set_data_len(le16toh(conn_handle),
                                      BLE_HCI_SUGG_DEF_DATALEN_TX_OCTETS_MAX,
                                      BLE_HCI_SUGG_DEF_DATALEN_TX_TIME_MAX);
-#endif
     }
 }
 
@@ -12567,11 +12540,6 @@ ble_gap_set_data_len(uint16_t conn_handle, uint16_t tx_octets,
     struct ble_hs_conn *conn;
     struct ble_gap_event event;
     int same_params = 0;
-    int rc;
-#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
-    ble_npl_time_t settle_exp;
-    bool was_settling;
-#endif
 
     memset(&event, 0, sizeof event);
 
@@ -12595,22 +12563,7 @@ ble_gap_set_data_len(uint16_t conn_handle, uint16_t tx_octets,
         return 0;
     }
 
-#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
-    /* This can run on a task other than the Host's: the window opens
-     * before the command, and counts from the command's return.
-     */
-    was_settling = ble_gap_ll_settle_open(conn_handle, &settle_exp);
-#endif
-    rc = ble_hs_hci_util_set_data_len(conn_handle, tx_octets, tx_time);
-#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
-    if (rc == 0) {
-        ble_gap_ll_settle_start(conn_handle);
-    } else {
-        ble_gap_ll_settle_restore(conn_handle, was_settling, settle_exp);
-    }
-#endif
-
-    return rc;
+    return ble_hs_hci_util_set_data_len(conn_handle, tx_octets, tx_time);
 }
 #endif
 
