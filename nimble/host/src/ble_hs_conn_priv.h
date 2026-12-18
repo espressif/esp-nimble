@@ -130,6 +130,10 @@ struct ble_hs_conn {
     uint8_t bhc_deferred_att_cnt;
     uint16_t bhc_deferred_seq;
     ble_npl_time_t bhc_param_exp_os_ticks;
+    /* While bhc_param_neg_parked: the latest send-by time of the held
+     * Negative Reply.
+     */
+    ble_npl_time_t bhc_param_neg_cap_os_ticks;
     ble_npl_time_t bhc_ll_settle_exp_os_ticks;
     STAILQ_HEAD(, ble_gap_deferred_event) bhc_deferred_events;
     STAILQ_HEAD(, ble_att_deferred_req) bhc_deferred_att_reqs;

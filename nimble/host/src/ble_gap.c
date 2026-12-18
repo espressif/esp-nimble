@@ -1784,6 +1784,21 @@ ble_gap_ll_settle_cmd_end(uint16_t conn_handle, int rc)
                 conn->bhc_ll_settling = 1;
                 conn->bhc_ll_settle_exp_os_ticks = exp;
             }
+
+            /* A Negative Reply held for an earlier window waits for this
+             * one as well, up to its latest send-by time.
+             */
+            if (conn->bhc_param_neg_parked &&
+                (int32_t)(conn->bhc_ll_settle_exp_os_ticks -
+                          conn->bhc_param_exp_os_ticks) > 0) {
+                conn->bhc_param_exp_os_ticks =
+                    conn->bhc_ll_settle_exp_os_ticks;
+                if ((int32_t)(conn->bhc_param_exp_os_ticks -
+                              conn->bhc_param_neg_cap_os_ticks) > 0) {
+                    conn->bhc_param_exp_os_ticks =
+                        conn->bhc_param_neg_cap_os_ticks;
+                }
+            }
         }
     }
     ble_hs_unlock();
@@ -1815,9 +1830,12 @@ ble_gap_ll_settle_cmd_end(uint16_t conn_handle, int rc)
  *
  * The send-by time is counted from now and never taken from the stored end
  * of the window, so the reply cannot wait longer than one window even if
- * that end is stale or no event comes for the local update; only an LE Set
- * Data Length command still in flight holds it past that time, until the
- * command returns.  A positive Reply is never held.
+ * that end is stale or no event comes for the local update.  An LE Set Data
+ * Length command that returns 0 while the reply is held moves the send-by
+ * time to the end of its window, but never more than
+ * BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS after now; only a command still in
+ * flight holds the reply past its send-by time, until it returns.  A
+ * positive Reply is never held.
  *
  * Must be called with the ble_hs lock NOT held.
  *
@@ -1848,6 +1866,8 @@ ble_gap_param_neg_reply_park(uint16_t conn_handle)
         conn->bhc_param_req_replying = 0;
         conn->bhc_param_rem_closing = 0;
         conn->bhc_param_exp_os_ticks = now + ble_gap_ll_settle_ticks(conn);
+        conn->bhc_param_neg_cap_os_ticks =
+            now + ble_npl_time_ms_to_ticks32(BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS);
         parked = true;
     }
     ble_hs_unlock();
