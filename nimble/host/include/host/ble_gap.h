@@ -3923,9 +3923,14 @@ int ble_gap_wl_tx_clear(void);
  *
  * @return                      0 if the update was started, which is not its
  *                                  completion: the result is reported with
- *                                  BLE_GAP_EVENT_CONN_UPDATE, with status
- *                                  BLE_HS_ETIMEOUT_HCI if there is none in
- *                                  the time that event describes;
+ *                                  BLE_GAP_EVENT_CONN_UPDATE.  If there is
+ *                                  none in the time that event describes,
+ *                                  the event comes with status
+ *                                  BLE_HS_ETIMEOUT_HCI only when
+ *                                  BLE_REPORT_CONN_UPDATE_NO_RESULT is
+ *                                  enabled (disabled by default); without
+ *                                  it the Host stops tracking the update
+ *                                  and sends no event then;
  *                              BLE_HS_ENOTCONN if the there is no connection
  *                                  with the specified handle;
  *                              BLE_HS_EALREADY if a connection update
