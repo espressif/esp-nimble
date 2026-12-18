@@ -106,6 +106,8 @@ struct ble_hs_conn {
      * until bhc_param_exp_os_ticks.
      */
     uint8_t bhc_param_rem_closing : 1;
+    /* bhc_param_rem_closing follows a Reply, not a Negative Reply. */
+    uint8_t bhc_param_rem_accepted : 1;
     /* The application rejected a peer's LL Connection Parameters Request
      * and the Negative Reply is held while an LE Set Data Length command of
      * the Host is in flight or the Data Length Update procedure that it
