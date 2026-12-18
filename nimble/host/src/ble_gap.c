@@ -4688,6 +4688,16 @@ ble_gap_event_connect_call(uint16_t conn_handle, int status)
     struct ble_gap_event event;
     uint16_t handle = le16toh(conn_handle);
 
+    /*
+     * Before the application callbacks, so that a connection update that
+     * the application starts in one of them follows this command.
+     */
+    if (status == 0) {
+        ble_hs_hci_util_set_data_len(handle,
+                                     BLE_HCI_SUGG_DEF_DATALEN_TX_OCTETS_MAX,
+                                     BLE_HCI_SUGG_DEF_DATALEN_TX_TIME_MAX);
+    }
+
     memset(&event, 0, sizeof event);
     event.type = BLE_GAP_EVENT_CONNECT;
     event.connect.status = status;
@@ -4738,12 +4748,6 @@ ble_gap_event_connect_call(uint16_t conn_handle, int status)
     }
 #endif
 #endif
-
-    if (status == 0) {
-        ble_hs_hci_util_set_data_len(le16toh(conn_handle),
-                                     BLE_HCI_SUGG_DEF_DATALEN_TX_OCTETS_MAX,
-                                     BLE_HCI_SUGG_DEF_DATALEN_TX_TIME_MAX);
-    }
 }
 
 void
