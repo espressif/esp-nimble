@@ -1024,7 +1024,8 @@ struct ble_gap_event {
          *       That is a hard limit, also when the peer's update is
          *       still pending; it is 40 seconds on a subrated link;
          *     o after returning non-zero here, until the rejection has
-         *       been sent and a few connection events have passed.
+         *       been sent and a few connection events have passed
+         *       (10 seconds on a subrated link).
          * The rejection itself may be sent up to 8 connection events (at
          * least 100 ms) after the callback returned, while a data length
          * update that the host started may be open (after connection, or
@@ -1046,7 +1047,8 @@ struct ble_gap_event {
          * supervision timeout is too short for its interval and latency
          * is rejected by the host without this event;
          * ble_gap_update_params() returns BLE_HS_EBUSY for a few
-         * connection events after that rejection as well.
+         * connection events after that rejection as well (10 seconds
+         * on a subrated link).
          *
          * Valid for the following event types:
          *     o BLE_GAP_EVENT_L2CAP_UPDATE_REQ

@@ -180,10 +180,10 @@ static int ble_gap_connect_internal(uint8_t own_addr_type,
  * How long ble_gap_update_params() keeps returning BLE_HS_EBUSY after the
  * Host rejected a peer's LL Connection Parameters Request, in connection
  * events, at least the minimum below and at most
- * BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS.  The rejected procedure is complete
- * when the peer has acknowledged the LL_REJECT_EXT_IND (Vol 6 Part B
- * §5.1.7.2): one event to send it, one for the acknowledgment, and two
- * retransmissions.
+ * BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS, which is also the time on a subrated
+ * link.  The rejected procedure is complete when the peer has acknowledged
+ * the LL_REJECT_EXT_IND (Vol 6 Part B §5.1.7.2): one event to send it, one
+ * for the acknowledgment, and two retransmissions.
  */
 #define BLE_GAP_PARAM_REQ_REJ_EVENTS            4
 #define BLE_GAP_PARAM_REQ_REJ_MIN_MS            50 /* ms */
@@ -1687,10 +1687,21 @@ ble_gap_param_req_reply_done(uint16_t conn_handle,
             break;
 
         case BLE_GAP_PARAM_REQ_END_REJECTED:
-            conn->bhc_param_exp_os_ticks = ble_npl_time_get() +
-                ble_gap_conn_events_ticks(conn, BLE_GAP_PARAM_REQ_REJ_EVENTS,
-                                          BLE_GAP_PARAM_REQ_REJ_MIN_MS,
-                                          BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS);
+            ticks = ble_gap_conn_events_ticks(
+                conn, BLE_GAP_PARAM_REQ_REJ_EVENTS,
+                BLE_GAP_PARAM_REQ_REJ_MIN_MS,
+                BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS);
+#if MYNEWT_VAL(BLE_CONN_SUBRATING)
+            if (conn->bhc_subrated) {
+                /* As after a Reply: the LL_REJECT_EXT_IND and its
+                 * acknowledgment can wait for subrated events, and the
+                 * Host does not keep the factor.
+                 */
+                ticks = ble_npl_time_ms_to_ticks32(
+                    BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS);
+            }
+#endif
+            conn->bhc_param_exp_os_ticks = ble_npl_time_get() + ticks;
             closing = true;
             break;
 
