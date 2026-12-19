@@ -1852,12 +1852,16 @@ ble_gap_ll_settle_cmd_end(uint16_t conn_handle, int rc)
  * Must be called with the ble_hs lock NOT held.
  *
  * @param conn_handle  Connection handle.
+ * @param queued       Whether the reply answers a deferred request that
+ *                         ble_gap_param_req_timer() marked as answered:
+ *                         only that request is given back if the held
+ *                         reply fails (ble_gap_param_neg_parked_timer()).
  *
  * @return             true if the Negative Reply is held and must not be
  *                         sent now; false if it must be sent now.
  */
 static bool
-ble_gap_param_neg_reply_park(uint16_t conn_handle)
+ble_gap_param_neg_reply_park(uint16_t conn_handle, bool queued)
 {
     struct ble_hs_conn *conn;
     ble_npl_time_t now;
@@ -1880,6 +1884,7 @@ ble_gap_param_neg_reply_park(uint16_t conn_handle)
          ble_gap_update_entry_find(conn_handle, NULL) != NULL)) {
 
         conn->bhc_param_neg_parked = 1;
+        conn->bhc_param_neg_queued = queued;
         conn->bhc_param_req_replying = 0;
         conn->bhc_param_rem_closing = 0;
         conn->bhc_param_exp_os_ticks = now + ble_gap_ll_settle_ticks(conn);
@@ -2303,7 +2308,7 @@ ble_gap_param_req_timer(void)
                        "ble_gap_param_req_timer: CONNECT not delivered in "
                        "time; rejecting conn param request; conn=%u\n",
                        conn_handle);
-            if (ble_gap_param_neg_reply_park(conn_handle)) {
+            if (ble_gap_param_neg_reply_park(conn_handle, true)) {
                 /* A procedure that the Host started is open: see
                  * ble_gap_param_neg_reply_park().
                  */
@@ -2332,11 +2337,13 @@ ble_gap_param_req_timer(void)
  * the window it was held for has closed and no local connection update is
  * pending, or at its send-by time.
  *
- * If the Negative Reply fails while BLE_GAP_EVENT_CONNECT is still pending,
- * a queued request marked as answered is given back to the drain
- * (ble_gap_param_req_unclaim()), as when ble_gap_param_req_timer() sends
- * its reply at once: the Controller has one request open, and the drain or
- * the timer answers it.  After CONNECT nothing is given back.
+ * If the Negative Reply that ble_gap_param_req_timer() held fails while
+ * BLE_GAP_EVENT_CONNECT is still pending, the request it answers is given
+ * back to the drain (ble_gap_param_req_unclaim()), as when the timer sends
+ * its reply at once: the Controller has that request open, and the drain
+ * or the timer answers it.  After CONNECT nothing is given back.  A held
+ * reply to a request that is not queued gives nothing back either: a
+ * request still queued then was answered before, and is over.
  *
  * @return                      The number of ticks until the next held
  *                                  reply is due, or BLE_HS_FOREVER if there
@@ -2350,11 +2357,13 @@ ble_gap_param_neg_parked_timer(void)
     uint16_t conn_handle;
     int32_t best_ticks;
     int32_t ticks;
+    bool queued;
     int rc;
 
     do {
         conn_handle = BLE_HS_CONN_HANDLE_NONE;
         best_ticks = BLE_HS_FOREVER;
+        queued = false;
         now = ble_npl_time_get();
 
         ble_hs_lock();
@@ -2389,6 +2398,7 @@ ble_gap_param_neg_parked_timer(void)
                 /* Held and replying swap under one lock:
                  * ble_gap_update_params() is refused throughout.
                  */
+                queued = conn->bhc_param_neg_queued;
                 ble_gap_param_req_claim_locked(conn);
                 conn_handle = conn->bhc_handle;
                 break;
@@ -2408,8 +2418,10 @@ ble_gap_param_neg_parked_timer(void)
                            "ble_gap_param_neg_parked_timer: negative reply "
                            "failed; conn=%u rc=%d\n",
                            conn_handle, rc);
-                /* No-op after CONNECT or with no answered request queued. */
-                ble_gap_param_req_unclaim(conn_handle);
+                if (queued) {
+                    /* No-op after CONNECT. */
+                    ble_gap_param_req_unclaim(conn_handle);
+                }
             }
             ble_gap_param_req_reply_done(conn_handle,
                                          rc == 0 ?
@@ -12215,7 +12227,7 @@ ble_gap_rx_param_req_reply(uint16_t conn_handle, struct ble_gap_event *event)
 #endif
     } else {
 #if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
-        if (ble_gap_param_neg_reply_park(conn_handle)) {
+        if (ble_gap_param_neg_reply_park(conn_handle, false)) {
             return;
         }
 #endif
@@ -12308,7 +12320,7 @@ ble_gap_rx_param_req(const struct ble_hci_ev_le_subev_rem_conn_param_req *ev)
                            conn_handle);
                 if (!ble_gap_connect_delivered(conn_handle)) {
                     ble_gap_param_req_claim(conn_handle);
-                    if (ble_gap_param_neg_reply_park(conn_handle)) {
+                    if (ble_gap_param_neg_reply_park(conn_handle, false)) {
                         return;
                     }
                     rc = ble_gap_tx_param_neg_reply(conn_handle,
@@ -12369,7 +12381,7 @@ ble_gap_rx_param_req_invalid(uint16_t conn_handle)
 
     ble_gap_param_req_claim(conn_handle);
 
-    if (ble_gap_param_neg_reply_park(conn_handle)) {
+    if (ble_gap_param_neg_reply_park(conn_handle, false)) {
         return 0;
     }
 

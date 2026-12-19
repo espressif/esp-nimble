@@ -115,6 +115,11 @@ struct ble_hs_conn {
      * the Host started is pending: sent by bhc_param_exp_os_ticks.
      */
     uint8_t bhc_param_neg_parked : 1;
+    /* While bhc_param_neg_parked: the held Negative Reply is the
+     * rejection of ble_gap_param_req_timer() for a deferred request, which
+     * stays queued, marked as answered.
+     */
+    uint8_t bhc_param_neg_queued : 1;
     /* An LE Set Data Length command of the Host returned 0 and the Data
      * Length Update procedure may be open: until
      * bhc_ll_settle_exp_os_ticks.
