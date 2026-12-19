@@ -3498,19 +3498,22 @@ ble_gap_rx_update_complete(const struct ble_hci_ev_le_subev_conn_upd_complete *e
         }
 
 #if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
-        /* The peer's update that the Host accepted has taken effect, or no
-         * local update is pending that this event could report instead: the
-         * peer's request is over.  A failure of the local update (a
-         * collision with the peer's request, for one) leaves it open.
-         * Cleared before the application is notified, so that it can start
-         * its own update from that callback.  The wait after a Negative
-         * Reply ends by time only: no event reports the peer's
-         * acknowledgment of the rejection, and a completion of a local
-         * update can come before it.
+        /* With no local update pending, this event reports the peer's
+         * update that the Host accepted, or its failure: the peer's
+         * request is over.  With a local update pending it may report that
+         * update instead, whatever its status: a failure in a collision
+         * with the peer's request, or a status 0 for a local update that
+         * changes no parameter, which a Controller can complete at once,
+         * also after the peer's request has been accepted.  The wait then
+         * goes on, to the next event or to its bound.  Cleared before the
+         * application is notified, so that it can start its own update
+         * from that callback.  The wait after a Negative Reply ends by
+         * time only: no event reports the peer's acknowledgment of the
+         * rejection, and a completion of a local update can come before
+         * it.
          */
         if (conn->bhc_param_rem_accepted &&
-            (ev->status == 0 ||
-             ble_gap_update_entry_find(conn_handle, NULL) == NULL)) {
+            ble_gap_update_entry_find(conn_handle, NULL) == NULL) {
             conn->bhc_param_rem_closing = 0;
         }
         neg_parked = conn->bhc_param_neg_parked;

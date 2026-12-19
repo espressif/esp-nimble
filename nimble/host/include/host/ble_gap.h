@@ -1021,6 +1021,9 @@ struct ble_gap_event {
          *       BLE_GAP_EVENT_CONN_UPDATE with status 0 that reports the
          *       peer's update, or at the latest 16 * (latency + 1)
          *       connection events (at least 1 second) after the reply.
+         *       An event that comes while an update started with
+         *       ble_gap_update_params() is pending may report that update
+         *       instead, and does not end the wait.
          *       That is a hard limit, also when the peer's update is
          *       still pending; it is 40 seconds on a subrated link;
          *     o after returning non-zero here, until the rejection has
