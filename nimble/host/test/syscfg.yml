@@ -32,3 +32,12 @@ syscfg.vals:
     BLE_L2CAP_ENHANCED_COC: 1
     BLE_TRANSPORT_LL: custom
     BLE_EATT_CHAN_NUM: 0
+
+syscfg.defs:
+    BLE_REPORT_CONN_UPDATE_NO_RESULT:
+        description: >
+            Report a connection update that gets no result in 40 seconds
+            with a BLE_GAP_EVENT_CONN_UPDATE event whose status is
+            BLE_HS_ETIMEOUT_HCI.  The tests of the report need it enabled;
+            with 0 the suite checks that no event is made.
+        value: 1

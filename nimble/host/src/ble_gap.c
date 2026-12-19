@@ -5127,11 +5127,26 @@ ble_gap_update_timer(void)
         ble_hs_unlock();
 
         if (entry != NULL) {
-            /* Bookkeeping only. A missing LE Connection Update Complete is
-             * not link loss. ble_gap_update_notify(BLE_HS_ETIMEOUT) would
-             * ble_gap_terminate() and drop the ACL.
+            /* The Controller took the update (Command Status 0), or the
+             * peer accepted it over L2CAP, and no LE Connection Update
+             * Complete came in BLE_GAP_UPDATE_TIMEOUT_MS.  Tell the
+             * application: it has no other sign, and the event may never
+             * come.  This is a report, not a failure.  A missing event is
+             * not link loss, so the link is kept: unlike BLE_HS_ETIMEOUT,
+             * BLE_HS_ETIMEOUT_HCI does not make ble_gap_update_notify()
+             * terminate it.  The entry is freed first, so the application
+             * can start a new update from the callback.  If the Controller
+             * reports the update later, ble_gap_rx_update_complete()
+             * delivers that result in a second event.
+             *
+             * The report is made only when BLE_REPORT_CONN_UPDATE_NO_RESULT
+             * is enabled.  Without it the entry is freed and the
+             * application is told nothing.
              */
             ble_gap_update_entry_free(entry);
+#if NIMBLE_BLE_CONNECT && MYNEWT_VAL(BLE_REPORT_CONN_UPDATE_NO_RESULT)
+            ble_gap_update_notify(conn_handle, BLE_HS_ETIMEOUT_HCI);
+#endif
         }
     } while (entry != NULL);
 

@@ -985,6 +985,33 @@ struct ble_gap_event {
             /**
              * The result of the connection update attempt;
              *     o 0: the connection was successfully updated.
+             *     o BLE_HS_ETIMEOUT_HCI, no result yet: an update that
+             *       ble_gap_update_params() started (the call returned 0) has
+             *       not completed within 40 seconds.  The 40 seconds count
+             *       from the call, and start again if the update moves to the
+             *       L2CAP procedure.  The update was taken by the Controller,
+             *       or accepted by the peer over L2CAP.  It has not failed:
+             *       the connection is kept and its parameters are unchanged.
+             *       The Host no longer tracks the update, so
+             *       ble_gap_update_params() can be called again.  The
+             *       Controller may still report the update later, when it
+             *       completes or when the connection ends; a second event
+             *       with that result then follows this one.  This event comes
+             *       only when BLE_REPORT_CONN_UPDATE_NO_RESULT is enabled
+             *       (CONFIG_BT_NIMBLE_REPORT_CONN_UPDATE_NO_RESULT in
+             *       ESP-IDF, disabled by default).  Without the option the
+             *       Host stops tracking the update at the same point and
+             *       sends no event for it.
+             *     o BLE_HS_ETIMEOUT_HCI, failure of the Controller: it did
+             *       not acknowledge the Host's reply to a peer's connection
+             *       parameter request, or another HCI command while an update
+             *       was in progress, and the Host resets.  The reset ends
+             *       every connection with BLE_GAP_EVENT_DISCONNECT, reason
+             *       BLE_HS_ETIMEOUT_HCI, and calls ble_hs_cfg.reset_cb, if
+             *       set, with the same reason.  The time of the event does
+             *       not tell the two meanings apart; what follows does: after
+             *       "no result yet" the connection stays up and the Host does
+             *       not reset.
              *     o BLE host error code: the connection update attempt failed
              *       for the specified reason.
              */
@@ -3894,7 +3921,16 @@ int ble_gap_wl_tx_clear(void);
  * @param params                The connection parameters to attempt to update
  *                                  to.
  *
- * @return                      0 on success;
+ * @return                      0 if the update was started, which is not its
+ *                                  completion: the result is reported with
+ *                                  BLE_GAP_EVENT_CONN_UPDATE.  If there is
+ *                                  none in the time that event describes,
+ *                                  the event comes with status
+ *                                  BLE_HS_ETIMEOUT_HCI only when
+ *                                  BLE_REPORT_CONN_UPDATE_NO_RESULT is
+ *                                  enabled (disabled by default); without
+ *                                  it the Host stops tracking the update
+ *                                  and sends no event then;
  *                              BLE_HS_ENOTCONN if the there is no connection
  *                                  with the specified handle;
  *                              BLE_HS_EALREADY if a connection update
