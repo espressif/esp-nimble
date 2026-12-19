@@ -1853,9 +1853,14 @@ ble_gap_param_neg_reply_park(uint16_t conn_handle)
     bool parked;
 
     parked = false;
-    now = ble_npl_time_get();
 
     ble_hs_lock();
+    /* Read under the lock, as ble_gap_ll_settle_cmd_end() reads the start
+     * of its window: a time read before a wait for the lock could find a
+     * window that opened during the wait and put the send-by time before
+     * its start.
+     */
+    now = ble_npl_time_get();
     conn = ble_hs_conn_find(conn_handle);
     if (conn != NULL &&
         (conn->bhc_ll_settle_cmds > 0 ||
