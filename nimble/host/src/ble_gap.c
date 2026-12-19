@@ -146,6 +146,61 @@ static int ble_gap_connect_internal(uint8_t own_addr_type,
 
 #define BLE_GAP_UPDATE_TIMEOUT_MS               40000 /* ms */
 
+/**
+ * How long a peer's LL Connection Parameters Request may wait in the deferred
+ * queue for BLE_GAP_EVENT_CONNECT before the Host rejects it (ms).  The peer
+ * ends the link if the procedure is not answered within the 40 s LL response
+ * timeout (Vol 6 Part B §5.2).  CONNECT follows the remote version and
+ * feature exchanges, about four connection events: a few hundred
+ * milliseconds at usual connection intervals.  At intervals above about
+ * 2.5 s, or with a long peripheral latency, CONNECT comes later than this
+ * deadline and every request held until then is rejected without the
+ * application being asked.  10 s leaves 30 s, at least seven connection
+ * events at the longest interval (4 s), for the rejection to reach the peer.
+ */
+#define BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS      10000 /* ms */
+
+/**
+ * How long ble_gap_update_params() keeps returning BLE_HS_EBUSY after the
+ * Host accepted a peer's LL Connection Parameters Request and no LE
+ * Connection Update Complete event has ended the wait: this many connection
+ * events for each one the Peripheral listens to (one in latency + 1), at
+ * least the minimum below and at most BLE_GAP_UPDATE_TIMEOUT_MS.  The
+ * Central places the instant of its LL_CONNECTION_UPDATE_IND at least six
+ * such events after it sends it (Vol 6 Part B §5.1.1); this is twice that
+ * plus the exchange of the response and the indication.  No event comes
+ * when the accepted request changes no parameter, so the wait ends here
+ * in every case: a Central that places the instant later than this gets a
+ * local update before its own has taken effect.
+ */
+#define BLE_GAP_PARAM_REQ_ACC_EVENTS            16
+#define BLE_GAP_PARAM_REQ_ACC_MIN_MS            1000 /* ms */
+
+/**
+ * How long ble_gap_update_params() keeps returning BLE_HS_EBUSY after the
+ * Host rejected a peer's LL Connection Parameters Request, in connection
+ * events, at least the minimum below and at most
+ * BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS, which is also the time on a subrated
+ * link.  The rejected procedure is complete when the peer has acknowledged
+ * the LL_REJECT_EXT_IND (Vol 6 Part B §5.1.7.2): one event to send it, one
+ * for the acknowledgment, and two retransmissions.
+ */
+#define BLE_GAP_PARAM_REQ_REJ_EVENTS            4
+#define BLE_GAP_PARAM_REQ_REJ_MIN_MS            50 /* ms */
+
+/**
+ * How long the Host takes a Data Length Update procedure to be open after
+ * an LE Set Data Length command of its own returned 0, in connection
+ * events, at least the minimum below and at most
+ * BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS.  A Negative Reply to a peer's LL
+ * Connection Parameters Request is held for this time: see
+ * ble_gap_param_neg_reply_park().  The time alone ends it; an LE Data
+ * Length Change event also reports the peer's own procedure, and none
+ * comes when no value changes.
+ */
+#define BLE_GAP_LL_SETTLE_EVENTS                8
+#define BLE_GAP_LL_SETTLE_MIN_MS                100 /* ms */
+
 #if MYNEWT_VAL(BLE_ROLE_CENTRAL) || MYNEWT_VAL(BLE_PERIODIC_ADV_WITH_RESPONSES)
 static const struct ble_gap_conn_params ble_gap_conn_params_dflt = {
     .scan_itvl = 0x0010,
@@ -1321,6 +1376,10 @@ ble_gap_defer_event(uint16_t conn_handle, const struct ble_gap_event *event,
                     const struct ble_gap_defer_meta *meta);
 static bool ble_gap_connect_delivered(uint16_t conn_handle);
 static void ble_gap_mark_connect_delivered(uint16_t conn_handle);
+static void ble_gap_rx_param_req_reply(uint16_t conn_handle,
+                                       struct ble_gap_event *event);
+static int ble_gap_tx_param_neg_reply(uint16_t conn_handle,
+                                      uint8_t reject_reason);
 
 static bool
 ble_gap_deferred_conn_cb_only(uint8_t type)
@@ -1398,6 +1457,10 @@ ble_gap_defer_event(uint16_t conn_handle,
             dev->event.conn_update_req.self_params = &dev->upd_self;
         }
     }
+    if (event->type == BLE_GAP_EVENT_CONN_UPDATE_REQ) {
+        dev->upd_exp_os_ticks = ble_npl_time_get() +
+            ble_npl_time_ms_to_ticks32(BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS);
+    }
 
     ble_hs_lock();
     conn = ble_hs_conn_find(conn_handle);
@@ -1448,6 +1511,396 @@ ble_gap_notify_conn_event(uint16_t conn_handle, struct ble_gap_event *event)
     }
 }
 
+/** How the answer to a peer's LL Connection Parameters Request ended. */
+enum ble_gap_param_req_end {
+    /** The reply command failed, or nothing was sent. */
+    BLE_GAP_PARAM_REQ_END_NONE,
+    /** The Reply command returned 0. */
+    BLE_GAP_PARAM_REQ_END_ACCEPTED,
+    /** The Negative Reply command returned 0. */
+    BLE_GAP_PARAM_REQ_END_REJECTED,
+};
+
+/**
+ * Converts a number of connection events of a connection to ticks.
+ *
+ * Must be called with the ble_hs lock held.
+ *
+ * @param conn         The connection.
+ * @param events       Connection events, at the current interval.
+ * @param min_ms       The least time to return (ms).
+ * @param max_ms       The most time to return (ms).
+ *
+ * @return             The time in ticks.
+ */
+static ble_npl_time_t
+ble_gap_conn_events_ticks(const struct ble_hs_conn *conn, uint32_t events,
+                          uint32_t min_ms, uint32_t max_ms)
+{
+    uint64_t ms;
+
+    /* The interval is in units of 1.25 ms. */
+    ms = ((uint64_t)conn->bhc_itvl * 5 * events + 3) / 4;
+    ms = max(ms, min_ms);
+    ms = min(ms, max_ms);
+
+    return ble_npl_time_ms_to_ticks32((uint32_t)ms);
+}
+
+/**
+ * Takes a peer's LL Connection Parameters Request for the host task to
+ * answer.  ble_gap_update_params() returns BLE_HS_EBUSY from here until
+ * ble_gap_param_req_reply_done() and the wait it starts.  A new request
+ * proves that the peer's previous one is over, so a wait or a held
+ * Negative Reply left from that one is dropped.
+ *
+ * Must be called with the ble_hs lock held.
+ *
+ * @param conn         The connection.
+ */
+static void
+ble_gap_param_req_claim_locked(struct ble_hs_conn *conn)
+{
+    conn->bhc_param_req_replying = 1;
+    conn->bhc_param_rem_closing = 0;
+    conn->bhc_param_neg_parked = 0;
+}
+
+/**
+ * Takes a peer's LL Connection Parameters Request that is not in the
+ * deferred queue for the host task to answer.
+ *
+ * Must be called with the ble_hs lock NOT held.
+ *
+ * @param conn_handle  Connection handle.
+ */
+static void
+ble_gap_param_req_claim(uint16_t conn_handle)
+{
+    struct ble_hs_conn *conn;
+
+    ble_hs_lock();
+    conn = ble_hs_conn_find(conn_handle);
+    if (conn != NULL) {
+        ble_gap_param_req_claim_locked(conn);
+    }
+    ble_hs_unlock();
+}
+
+/**
+ * Tells whether a peer's LL Connection Parameters Request is open on the
+ * connection, as far as the Host can tell:
+ *     o it arrived before BLE_GAP_EVENT_CONNECT and is still queued without
+ *       an answer;
+ *     o the host task has taken it and the Reply or Negative Reply has not
+ *       returned yet;
+ *     o it was rejected and the Negative Reply is held
+ *       (ble_gap_param_neg_reply_park());
+ *     o the Reply returned 0 and the peer's update has not been reported
+ *       by an LE Connection Update Complete event (bounded by
+ *       BLE_GAP_PARAM_REQ_ACC_EVENTS);
+ *     o the Negative Reply returned 0 and the peer may not have
+ *       acknowledged the rejection yet (BLE_GAP_PARAM_REQ_REJ_EVENTS).
+ * A procedure the Host starts while this returns true runs over the peer's
+ * (Vol 6 Part B §5.3).
+ *
+ * Must be called with the ble_hs lock held.
+ *
+ * @param conn         The connection.
+ *
+ * @return             true if such a request is open; false otherwise.
+ */
+static bool
+ble_gap_peer_param_req_open(struct ble_hs_conn *conn)
+{
+    struct ble_gap_deferred_event *dev;
+
+    if (conn->bhc_param_req_replying || conn->bhc_param_neg_parked) {
+        return true;
+    }
+
+    if (conn->bhc_param_rem_closing) {
+        if ((int32_t)(conn->bhc_param_exp_os_ticks - ble_npl_time_get()) > 0) {
+            return true;
+        }
+        /* ble_gap_param_req_bound_timer() has not run yet. */
+        conn->bhc_param_rem_closing = 0;
+    }
+
+    STAILQ_FOREACH(dev, &conn->bhc_deferred_events, next) {
+        if (dev->event.type == BLE_GAP_EVENT_CONN_UPDATE_REQ &&
+            !dev->upd_answered) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Records that the answer to a peer's LL Connection Parameters Request has
+ * ended.  Called on the host task for a request that was taken with
+ * ble_gap_param_req_claim_locked(), after its Reply or Negative Reply
+ * command, whatever its result; does nothing for a request that was not
+ * taken.  When the command returned 0, the request stays open for the
+ * Host until the peer's procedure can be over: see
+ * ble_gap_peer_param_req_open().
+ *
+ * Must be called with the ble_hs lock NOT held.
+ *
+ * @param conn_handle  Connection handle.
+ * @param end          How the answer ended.
+ */
+static void
+ble_gap_param_req_reply_done(uint16_t conn_handle,
+                             enum ble_gap_param_req_end end)
+{
+    struct ble_hs_conn *conn;
+    ble_npl_time_t ticks;
+    bool closing;
+
+    closing = false;
+
+    ble_hs_lock();
+    conn = ble_hs_conn_find(conn_handle);
+    if (conn != NULL && conn->bhc_param_req_replying) {
+        conn->bhc_param_req_replying = 0;
+
+        switch (end) {
+        case BLE_GAP_PARAM_REQ_END_ACCEPTED:
+            ticks = ble_gap_conn_events_ticks(
+                conn,
+                BLE_GAP_PARAM_REQ_ACC_EVENTS *
+                ((uint32_t)conn->bhc_latency + 1),
+                BLE_GAP_PARAM_REQ_ACC_MIN_MS, BLE_GAP_UPDATE_TIMEOUT_MS);
+#if MYNEWT_VAL(BLE_CONN_SUBRATING)
+            if (conn->bhc_subrated) {
+                /* The Peripheral listens once in subrate factor *
+                 * (latency + 1) events and the Host does not keep the
+                 * factor: wait the longest time.
+                 */
+                ticks = ble_npl_time_ms_to_ticks32(BLE_GAP_UPDATE_TIMEOUT_MS);
+            }
+#endif
+            conn->bhc_param_exp_os_ticks = ble_npl_time_get() + ticks;
+            closing = true;
+            break;
+
+        case BLE_GAP_PARAM_REQ_END_REJECTED:
+            ticks = ble_gap_conn_events_ticks(
+                conn, BLE_GAP_PARAM_REQ_REJ_EVENTS,
+                BLE_GAP_PARAM_REQ_REJ_MIN_MS,
+                BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS);
+#if MYNEWT_VAL(BLE_CONN_SUBRATING)
+            if (conn->bhc_subrated) {
+                /* As after a Reply: the LL_REJECT_EXT_IND and its
+                 * acknowledgment can wait for subrated events, and the
+                 * Host does not keep the factor.
+                 */
+                ticks = ble_npl_time_ms_to_ticks32(
+                    BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS);
+            }
+#endif
+            conn->bhc_param_exp_os_ticks = ble_npl_time_get() + ticks;
+            closing = true;
+            break;
+
+        default:
+            break;
+        }
+
+        conn->bhc_param_rem_closing = closing;
+        conn->bhc_param_rem_accepted = end == BLE_GAP_PARAM_REQ_END_ACCEPTED;
+    }
+    ble_hs_unlock();
+
+    if (closing) {
+        /* ble_gap_param_req_bound_timer() ends the wait. */
+        ble_hs_timer_resched();
+    }
+}
+
+/**
+ * Tells how long a Data Length Update procedure that the Host starts now
+ * is taken to be open.
+ *
+ * Must be called with the ble_hs lock held.
+ *
+ * @param conn         The connection.
+ *
+ * @return             The time in ticks.
+ */
+static ble_npl_time_t
+ble_gap_ll_settle_ticks(const struct ble_hs_conn *conn)
+{
+    return ble_gap_conn_events_ticks(conn, BLE_GAP_LL_SETTLE_EVENTS,
+                                     BLE_GAP_LL_SETTLE_MIN_MS,
+                                     BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS);
+}
+
+/**
+ * Records that an LE Set Data Length command of the Host for a connection
+ * is about to be sent.  Called by ble_hs_hci_util_set_data_len(), so for
+ * every caller and on any task.  The host task can decide a rejection while
+ * the command is in flight, and a Negative Reply sent then would follow the
+ * command at once, with the Data Length Update procedure open: until
+ * ble_gap_ll_settle_cmd_end(), ble_gap_param_neg_reply_park() holds the
+ * reply and ble_gap_param_neg_parked_timer() does not send it.  The command
+ * returns within the HCI command timeout.
+ *
+ * Must be called with the ble_hs lock NOT held.
+ *
+ * @param conn_handle  Connection handle.
+ */
+void
+ble_gap_ll_settle_cmd_begin(uint16_t conn_handle)
+{
+    struct ble_hs_conn *conn;
+
+    ble_hs_lock();
+    conn = ble_hs_conn_find(conn_handle);
+    if (conn != NULL && conn->bhc_ll_settle_cmds < UINT8_MAX) {
+        conn->bhc_ll_settle_cmds++;
+    }
+    ble_hs_unlock();
+}
+
+/**
+ * Records that an LE Set Data Length command of the Host for a connection
+ * has returned.  If the Controller took it, a Data Length Update procedure
+ * may now be open: the data length window runs from now, and an open
+ * window that ends later is kept.  A command that failed leaves the window
+ * as it was.
+ *
+ * Must be called with the ble_hs lock NOT held.
+ *
+ * @param conn_handle  Connection handle.
+ * @param rc           The result of the command.
+ */
+void
+ble_gap_ll_settle_cmd_end(uint16_t conn_handle, int rc)
+{
+    struct ble_hs_conn *conn;
+    ble_npl_time_t exp;
+
+    ble_hs_lock();
+    conn = ble_hs_conn_find(conn_handle);
+    if (conn != NULL) {
+        if (conn->bhc_ll_settle_cmds > 0) {
+            conn->bhc_ll_settle_cmds--;
+        }
+        if (rc == 0) {
+            exp = ble_npl_time_get() + ble_gap_ll_settle_ticks(conn);
+            if (!conn->bhc_ll_settling ||
+                (int32_t)(exp - conn->bhc_ll_settle_exp_os_ticks) > 0) {
+                conn->bhc_ll_settling = 1;
+                conn->bhc_ll_settle_exp_os_ticks = exp;
+            }
+
+            /* A Negative Reply held for an earlier window waits for this
+             * one as well, up to its latest send-by time.
+             */
+            if (conn->bhc_param_neg_parked &&
+                (int32_t)(conn->bhc_ll_settle_exp_os_ticks -
+                          conn->bhc_param_exp_os_ticks) > 0) {
+                conn->bhc_param_exp_os_ticks =
+                    conn->bhc_ll_settle_exp_os_ticks;
+                if ((int32_t)(conn->bhc_param_exp_os_ticks -
+                              conn->bhc_param_neg_cap_os_ticks) > 0) {
+                    conn->bhc_param_exp_os_ticks =
+                        conn->bhc_param_neg_cap_os_ticks;
+                }
+            }
+        }
+    }
+    ble_hs_unlock();
+
+    /* A Negative Reply held for the command may now be due, and
+     * ble_gap_param_req_bound_timer() ends the window.
+     */
+    ble_hs_timer_resched();
+}
+
+/**
+ * Holds the Negative Reply to a peer's LL Connection Parameters Request
+ * that has just been rejected, if an LE Set Data Length command
+ * of the Host is in flight on the connection or the Data Length Update
+ * procedure that it started may be open, or if a connection update that
+ * the Host started is pending on it.  ble_gap_param_neg_parked_timer()
+ * sends it once the command has returned, the window has closed and the LE
+ * Connection Update Complete event of the local update has come.
+ *
+ * This works around a Controller defect.  The ESP32 Controller, given a
+ * Negative Reply while its own LL_LENGTH_REQ awaits its response, rejects
+ * the peer's LL_LENGTH_RSP, and no LE Connection Update started on the link
+ * afterwards runs.  The Host sends LE Set Data Length right after
+ * BLE_GAP_EVENT_CONNECT, which is when a held request is answered.  Given
+ * a Negative Reply while its own LL_CONNECTION_PARAM_REQ has crossed the
+ * peer's, the same Controller never ends its own procedure and the link
+ * is lost to the LL response timeout: the reply waits for the event that
+ * reports the peer's rejection of the local update.
+ *
+ * The send-by time is counted from now and never taken from the stored end
+ * of the window, so the reply cannot wait longer than one window even if
+ * that end is stale or no event comes for the local update.  An LE Set Data
+ * Length command that returns 0 while the reply is held moves the send-by
+ * time to the end of its window, but never more than
+ * BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS after now; only a command still in
+ * flight holds the reply past its send-by time, until it returns.  A
+ * positive Reply is never held.
+ *
+ * Must be called with the ble_hs lock NOT held.
+ *
+ * @param conn_handle  Connection handle.
+ * @param queued       Whether the reply answers a deferred request that
+ *                         ble_gap_param_req_timer() marked as answered:
+ *                         only that request is given back if the held
+ *                         reply fails (ble_gap_param_neg_parked_timer()).
+ *
+ * @return             true if the Negative Reply is held and must not be
+ *                         sent now; false if it must be sent now.
+ */
+static bool
+ble_gap_param_neg_reply_park(uint16_t conn_handle, bool queued)
+{
+    struct ble_hs_conn *conn;
+    ble_npl_time_t now;
+    bool parked;
+
+    parked = false;
+
+    ble_hs_lock();
+    /* Read under the lock, as ble_gap_ll_settle_cmd_end() reads the start
+     * of its window: a time read before a wait for the lock could find a
+     * window that opened during the wait and put the send-by time before
+     * its start.
+     */
+    now = ble_npl_time_get();
+    conn = ble_hs_conn_find(conn_handle);
+    if (conn != NULL &&
+        (conn->bhc_ll_settle_cmds > 0 ||
+         (conn->bhc_ll_settling &&
+          (int32_t)(conn->bhc_ll_settle_exp_os_ticks - now) > 0) ||
+         ble_gap_update_entry_find(conn_handle, NULL) != NULL)) {
+
+        conn->bhc_param_neg_parked = 1;
+        conn->bhc_param_neg_queued = queued;
+        conn->bhc_param_req_replying = 0;
+        conn->bhc_param_rem_closing = 0;
+        conn->bhc_param_exp_os_ticks = now + ble_gap_ll_settle_ticks(conn);
+        conn->bhc_param_neg_cap_os_ticks =
+            now + ble_npl_time_ms_to_ticks32(BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS);
+        parked = true;
+    }
+    ble_hs_unlock();
+
+    if (parked) {
+        ble_hs_timer_resched();
+    }
+
+    return parked;
+}
+
 static void
 ble_gap_deliver_deferred_gap(struct ble_gap_deferred_event *dev,
                              uint16_t conn_handle)
@@ -1457,13 +1910,24 @@ ble_gap_deliver_deferred_gap(struct ble_gap_deferred_event *dev,
     event = &dev->event;
 
     if (event->type == BLE_GAP_EVENT_CONN_UPDATE_REQ) {
-        /*
-         * HCI Reply/NRR was already sent in ble_gap_rx_param_req(); only
-         * deliver the deferred application notification here.
-         */
         event->conn_update_req.self_params = &dev->upd_self;
         event->conn_update_req.peer_params = &dev->upd_peer;
-        ble_gap_call_conn_event_cb(event, conn_handle);
+        if (dev->upd_answered) {
+            /*
+             * ble_gap_param_req_timer() already rejected the request because
+             * BLE_GAP_EVENT_CONNECT came too late.  Notify the application
+             * only: its return value and self_params are ignored, and no
+             * second reply is sent.
+             */
+            ble_gap_call_conn_event_cb(event, conn_handle);
+            return;
+        }
+        /*
+         * ble_gap_rx_param_req() left the Controller's request unanswered
+         * while BLE_GAP_EVENT_CONNECT was pending.  Let the application
+         * decide now and send the HCI Reply or Negative Reply it chooses.
+         */
+        ble_gap_rx_param_req_reply(conn_handle, event);
         return;
     }
 
@@ -1509,6 +1973,15 @@ ble_gap_deferred_drain_step(uint16_t conn_handle)
         if (dev != NULL) {
             STAILQ_REMOVE_HEAD(&conn->bhc_deferred_events, next);
             conn->bhc_deferred_event_cnt--;
+            if (dev->event.type == BLE_GAP_EVENT_CONN_UPDATE_REQ &&
+                !dev->upd_answered) {
+                /* The request leaves the queue unanswered: keep
+                 * ble_gap_update_params() refusing until the
+                 * application has decided and the reply has returned.
+                 * ble_gap_rx_param_req_reply() ends it.
+                 */
+                ble_gap_param_req_claim_locked(conn);
+            }
         }
     } else {
         dev = NULL;
@@ -1686,6 +2159,335 @@ ble_gap_conn_deferred_cleanup(struct ble_hs_conn *conn)
     ble_gap_conn_deferred_discard(conn);
     ble_npl_event_deinit(&conn->bhc_deferred_drain_ev);
     conn->bhc_deferred_inited = 0;
+}
+
+/**
+ * Frees the deferred LL Connection Parameters Requests of a connection that
+ * ble_gap_param_req_timer() answered before 'keep', the one it has just
+ * answered, so that a peer that asks again after each rejection while
+ * BLE_GAP_EVENT_CONNECT is pending fills neither the deferred queue nor the
+ * application's callback with stale requests: the application is notified of
+ * the latest one only.
+ *
+ * Must be called with the ble_hs lock held.
+ *
+ * @param conn         The connection.
+ * @param keep         The request just answered; every older answered
+ *                         request precedes it in the queue.
+ */
+static void
+ble_gap_param_req_free_answered(struct ble_hs_conn *conn,
+                                const struct ble_gap_deferred_event *keep)
+{
+    struct ble_gap_deferred_event *dev;
+    struct ble_gap_deferred_event *nxt;
+
+    for (dev = STAILQ_FIRST(&conn->bhc_deferred_events);
+         dev != NULL && dev != keep;
+         dev = nxt) {
+
+        nxt = STAILQ_NEXT(dev, next);
+        if (dev->event.type == BLE_GAP_EVENT_CONN_UPDATE_REQ &&
+            dev->upd_answered) {
+            STAILQ_REMOVE(&conn->bhc_deferred_events, dev,
+                          ble_gap_deferred_event, next);
+            conn->bhc_deferred_event_cnt--;
+            nimble_platform_mem_free(dev);
+        }
+    }
+}
+
+/**
+ * Gives the request of a connection that ble_gap_param_req_timer() answered
+ * back to the drain after its Negative Reply failed, with a new deadline:
+ * unless the link is gone, the request is still open in the Controller, and
+ * either the drain or a later pass of the timer answers it.  A link that is
+ * gone frees the request with the connection.  The host timer is
+ * rescheduled, since a pass of ble_gap_param_req_timer() that ran before
+ * did not count the new deadline.
+ *
+ * Must be called with the ble_hs lock NOT held.
+ *
+ * @param conn_handle  Connection handle.
+ */
+static void
+ble_gap_param_req_unclaim(uint16_t conn_handle)
+{
+    struct ble_gap_deferred_event *dev;
+    struct ble_gap_deferred_event *answered;
+    struct ble_hs_conn *conn;
+
+    answered = NULL;
+
+    ble_hs_lock();
+    conn = ble_hs_conn_find(conn_handle);
+    if (conn != NULL && !conn->bhc_connect_delivered) {
+        STAILQ_FOREACH(dev, &conn->bhc_deferred_events, next) {
+            if (dev->event.type == BLE_GAP_EVENT_CONN_UPDATE_REQ &&
+                dev->upd_answered) {
+                answered = dev;
+            }
+        }
+        if (answered != NULL) {
+            answered->upd_answered = 0;
+            answered->upd_exp_os_ticks = ble_npl_time_get() +
+                ble_npl_time_ms_to_ticks32(BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS);
+        }
+    }
+    ble_hs_unlock();
+
+    if (answered != NULL) {
+        ble_hs_timer_resched();
+    }
+}
+
+/**
+ * Rejects each deferred LL Connection Parameters Request whose deadline has
+ * passed while BLE_GAP_EVENT_CONNECT is still pending on its connection, so
+ * that the peer gets an answer before its 40 s LL response timeout even if
+ * the Controller holds back the exchanges that CONNECT waits for.
+ *
+ * The request stays queued, marked as answered: the drain then notifies the
+ * application and sends no second reply.  Once CONNECT is delivered the drain
+ * answers the request instead, and a request whose connection ends first is
+ * freed with it, unanswered.  If the Negative Reply fails, the request is
+ * given back to the drain with a new deadline (a held reply: if CONNECT is
+ * still pending when it fails).  The reply is held as the application's
+ * would be (ble_gap_param_neg_reply_park()) if a procedure that the Host
+ * started is open on the link, which before CONNECT can only be one an
+ * application started on a handle it found by other means.
+ *
+ * @return                      The number of ticks until the next deadline,
+ *                                  or BLE_HS_FOREVER if there is none.
+ */
+static int32_t
+ble_gap_param_req_timer(void)
+{
+    struct ble_gap_deferred_event *dev;
+    struct ble_hs_conn *conn;
+    ble_npl_time_t now;
+    uint16_t conn_handle;
+    int32_t best_ticks;
+    int32_t ticks;
+    int rc;
+
+    do {
+        conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        best_ticks = BLE_HS_FOREVER;
+        now = ble_npl_time_get();
+
+        ble_hs_lock();
+
+        for (conn = ble_hs_conn_first();
+             conn != NULL && conn_handle == BLE_HS_CONN_HANDLE_NONE;
+             conn = SLIST_NEXT(conn, bhc_next)) {
+
+            if (conn->bhc_connect_delivered) {
+                continue;
+            }
+
+            STAILQ_FOREACH(dev, &conn->bhc_deferred_events, next) {
+                if (dev->event.type != BLE_GAP_EVENT_CONN_UPDATE_REQ ||
+                    dev->upd_answered) {
+                    continue;
+                }
+
+                ticks = dev->upd_exp_os_ticks - now;
+                if (ticks <= 0) {
+                    dev->upd_answered = 1;
+                    ble_gap_param_req_claim_locked(conn);
+                    conn_handle = conn->bhc_handle;
+                    ble_gap_param_req_free_answered(conn, dev);
+                    break;
+                }
+
+                if (ticks < best_ticks) {
+                    best_ticks = ticks;
+                }
+            }
+        }
+
+        ble_hs_unlock();
+
+        if (conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+            BLE_HS_LOG(WARN,
+                       "ble_gap_param_req_timer: CONNECT not delivered in "
+                       "time; rejecting conn param request; conn=%u\n",
+                       conn_handle);
+            if (ble_gap_param_neg_reply_park(conn_handle, true)) {
+                /* A procedure that the Host started is open: see
+                 * ble_gap_param_neg_reply_park().
+                 */
+                continue;
+            }
+            rc = ble_gap_tx_param_neg_reply(conn_handle, BLE_ERR_CONN_PARMS);
+            if (rc != 0) {
+                BLE_HS_LOG(WARN,
+                           "ble_gap_param_req_timer: negative reply "
+                           "failed; conn=%u rc=%d\n",
+                           conn_handle, rc);
+                ble_gap_param_req_unclaim(conn_handle);
+            }
+            ble_gap_param_req_reply_done(conn_handle,
+                                         rc == 0 ?
+                                         BLE_GAP_PARAM_REQ_END_REJECTED :
+                                         BLE_GAP_PARAM_REQ_END_NONE);
+        }
+    } while (conn_handle != BLE_HS_CONN_HANDLE_NONE);
+
+    return best_ticks;
+}
+
+/**
+ * Sends each Negative Reply that ble_gap_param_neg_reply_park() held, once
+ * the window it was held for has closed and no local connection update is
+ * pending, or at its send-by time.
+ *
+ * If the Negative Reply that ble_gap_param_req_timer() held fails while
+ * BLE_GAP_EVENT_CONNECT is still pending, the request it answers is given
+ * back to the drain (ble_gap_param_req_unclaim()), as when the timer sends
+ * its reply at once: the Controller has that request open, and the drain
+ * or the timer answers it.  After CONNECT nothing is given back.  A held
+ * reply to a request that is not queued gives nothing back either: a
+ * request still queued then was answered before, and is over.
+ *
+ * @return                      The number of ticks until the next held
+ *                                  reply is due, or BLE_HS_FOREVER if there
+ *                                  is none.
+ */
+static int32_t
+ble_gap_param_neg_parked_timer(void)
+{
+    struct ble_hs_conn *conn;
+    ble_npl_time_t now;
+    uint16_t conn_handle;
+    int32_t best_ticks;
+    int32_t ticks;
+    bool queued;
+    int rc;
+
+    do {
+        conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        best_ticks = BLE_HS_FOREVER;
+        queued = false;
+        now = ble_npl_time_get();
+
+        ble_hs_lock();
+
+        for (conn = ble_hs_conn_first(); conn != NULL;
+             conn = SLIST_NEXT(conn, bhc_next)) {
+
+            if (!conn->bhc_param_neg_parked) {
+                continue;
+            }
+
+            if (conn->bhc_ll_settle_cmds > 0) {
+                /* Not even at the send-by time: the reply would follow the
+                 * command as soon as it returns.  ble_gap_ll_settle_cmd_end()
+                 * reschedules the timer.
+                 */
+                continue;
+            }
+
+            if (ble_gap_update_entry_find(conn->bhc_handle, NULL) != NULL) {
+                /* ble_gap_rx_update_complete() reschedules the timer. */
+                ticks = conn->bhc_param_exp_os_ticks - now;
+            } else if (conn->bhc_ll_settling) {
+                ticks = conn->bhc_ll_settle_exp_os_ticks - now;
+                ticks = min(ticks,
+                            (int32_t)(conn->bhc_param_exp_os_ticks - now));
+            } else {
+                ticks = 0;
+            }
+
+            if (ticks <= 0) {
+                /* Held and replying swap under one lock:
+                 * ble_gap_update_params() is refused throughout.
+                 */
+                queued = conn->bhc_param_neg_queued;
+                ble_gap_param_req_claim_locked(conn);
+                conn_handle = conn->bhc_handle;
+                break;
+            }
+
+            if (ticks < best_ticks) {
+                best_ticks = ticks;
+            }
+        }
+
+        ble_hs_unlock();
+
+        if (conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+            rc = ble_gap_tx_param_neg_reply(conn_handle, BLE_ERR_CONN_PARMS);
+            if (rc != 0) {
+                BLE_HS_LOG(ERROR,
+                           "ble_gap_param_neg_parked_timer: negative reply "
+                           "failed; conn=%u rc=%d\n",
+                           conn_handle, rc);
+                if (queued) {
+                    /* No-op after CONNECT. */
+                    ble_gap_param_req_unclaim(conn_handle);
+                }
+            }
+            ble_gap_param_req_reply_done(conn_handle,
+                                         rc == 0 ?
+                                         BLE_GAP_PARAM_REQ_END_REJECTED :
+                                         BLE_GAP_PARAM_REQ_END_NONE);
+        }
+    } while (conn_handle != BLE_HS_CONN_HANDLE_NONE);
+
+    return best_ticks;
+}
+
+/**
+ * Ends the wait that follows an answered LL Connection Parameters Request,
+ * and the window that follows an LE Set Data Length command of the Host,
+ * on each connection where its time has passed.  The time is a tick count
+ * compared as a signed difference, so a wait that ended only where
+ * ble_gap_peer_param_req_open() reads it would read as running again once
+ * the tick counter is half its range past the end.
+ *
+ * @return                      The number of ticks until the next end, or
+ *                                  BLE_HS_FOREVER if there is none.
+ */
+static int32_t
+ble_gap_param_req_bound_timer(void)
+{
+    struct ble_hs_conn *conn;
+    ble_npl_time_t now;
+    int32_t best_ticks;
+    int32_t ticks;
+
+    best_ticks = BLE_HS_FOREVER;
+    now = ble_npl_time_get();
+
+    ble_hs_lock();
+
+    for (conn = ble_hs_conn_first(); conn != NULL;
+         conn = SLIST_NEXT(conn, bhc_next)) {
+
+        if (conn->bhc_param_rem_closing) {
+            ticks = conn->bhc_param_exp_os_ticks - now;
+            if (ticks <= 0) {
+                conn->bhc_param_rem_closing = 0;
+            } else if (ticks < best_ticks) {
+                best_ticks = ticks;
+            }
+        }
+
+        if (conn->bhc_ll_settling) {
+            ticks = conn->bhc_ll_settle_exp_os_ticks - now;
+            if (ticks <= 0) {
+                conn->bhc_ll_settling = 0;
+            } else if (ticks < best_ticks) {
+                best_ticks = ticks;
+            }
+        }
+    }
+
+    ble_hs_unlock();
+
+    return best_ticks;
 }
 
 #endif /* MYNEWT_VAL(BLE_DEFER_CONN_EVENTS) */
@@ -2643,6 +3445,11 @@ ble_gap_rx_update_complete(const struct ble_hci_ev_le_subev_conn_upd_complete *e
     int cb_status;
     int call_cb;
     int rc;
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+    bool neg_parked;
+
+    neg_parked = false;
+#endif
 
     STATS_INC(ble_gap_stats, rx_update_complete);
 
@@ -2658,6 +3465,15 @@ ble_gap_rx_update_complete(const struct ble_hci_ev_le_subev_conn_upd_complete *e
         switch (ev->status) {
         case 0:
             /* Connection successfully updated. */
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS) && MYNEWT_VAL(BLE_CONN_SUBRATING)
+            /* A new interval resets the subrate factor to 1 at the instant
+             * (Vol 6 Part B §5.1.1), and no LE Subrate Change event reports
+             * it.
+             */
+            if (le16toh(ev->conn_itvl) != conn->bhc_itvl) {
+                conn->bhc_subrated = 0;
+            }
+#endif
             conn->bhc_itvl = le16toh(ev->conn_itvl);
             conn->bhc_latency = le16toh(ev->conn_latency);
             conn->bhc_supervision_timeout = le16toh(ev->supervision_timeout);
@@ -2680,6 +3496,28 @@ ble_gap_rx_update_complete(const struct ble_hci_ev_le_subev_conn_upd_complete *e
         default:
             break;
         }
+
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+        /* With no local update pending, this event reports the peer's
+         * update that the Host accepted, or its failure: the peer's
+         * request is over.  With a local update pending it may report that
+         * update instead, whatever its status: a failure in a collision
+         * with the peer's request, or a status 0 for a local update that
+         * changes no parameter, which a Controller can complete at once,
+         * also after the peer's request has been accepted.  The wait then
+         * goes on, to the next event or to its bound.  Cleared before the
+         * application is notified, so that it can start its own update
+         * from that callback.  The wait after a Negative Reply ends by
+         * time only: no event reports the peer's acknowledgment of the
+         * rejection, and a completion of a local update can come before
+         * it.
+         */
+        if (conn->bhc_param_rem_accepted &&
+            ble_gap_update_entry_find(conn_handle, NULL) == NULL) {
+            conn->bhc_param_rem_closing = 0;
+        }
+        neg_parked = conn->bhc_param_neg_parked;
+#endif
     }
 
     /* We aren't failing over to L2CAP, the update procedure is complete. */
@@ -2689,6 +3527,13 @@ ble_gap_rx_update_complete(const struct ble_hci_ev_le_subev_conn_upd_complete *e
     }
 
     ble_hs_unlock();
+
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+    if (neg_parked) {
+        /* A Negative Reply may have waited for this event. */
+        ble_hs_timer_resched();
+    }
+#endif
 
     if (l2cap_params.itvl_min != 0) {
         rc = ble_l2cap_sig_update(conn_handle, &l2cap_params,
@@ -4178,6 +5023,9 @@ ble_gap_rx_subrate_change(const struct ble_hci_ev_le_subev_subrate_change *ev)
         if (conn != NULL) {
             conn->bhc_latency = le16toh(ev->periph_latency);
             conn->bhc_supervision_timeout = le16toh(ev->supervision_tmo);
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+            conn->bhc_subrated = le16toh(ev->subrate_factor) > 1;
+#endif
         }
         ble_hs_unlock();
     }
@@ -4740,6 +5588,11 @@ ble_gap_event_connect_call(uint16_t conn_handle, int status)
 #endif
 
     if (status == 0) {
+        /* With BLE_DEFER_CONN_EVENTS, the drain that answers a held LL
+         * Connection Parameters Request is queued and runs after this
+         * command: a rejection waits for the Data Length Update procedure
+         * that it starts (ble_gap_ll_settle_cmd_end()).
+         */
         ble_hs_hci_util_set_data_len(le16toh(conn_handle),
                                      BLE_HCI_SUGG_DEF_DATALEN_TX_OCTETS_MAX,
                                      BLE_HCI_SUGG_DEF_DATALEN_TX_TIME_MAX);
@@ -5186,6 +6039,20 @@ ble_gap_timer(void)
     {
         int32_t slave_ticks = ble_gap_slave_timer();
         min_ticks = min(min_ticks, slave_ticks);
+    }
+#endif
+
+#if NIMBLE_BLE_CONNECT && MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+    {
+        int32_t param_req_ticks = ble_gap_param_req_timer();
+        min_ticks = min(min_ticks, param_req_ticks);
+
+        param_req_ticks = ble_gap_param_neg_parked_timer();
+        min_ticks = min(min_ticks, param_req_ticks);
+
+        /* After every function that answers a request. */
+        param_req_ticks = ble_gap_param_req_bound_timer();
+        min_ticks = min(min_ticks, param_req_ticks);
     }
 #endif
 
@@ -11337,6 +12204,57 @@ ble_gap_tx_param_neg_reply(uint16_t conn_handle, uint8_t reject_reason)
                                         BLE_HCI_OCF_LE_REM_CONN_PARAM_NRR),
                                      &cmd, sizeof(cmd), NULL, 0);
 }
+
+/**
+ * Passes a peer's LL Connection Parameters Request to the application and
+ * answers the Controller with its decision: a positive reply carrying the
+ * application's self_params when the callback returns 0, a negative reply
+ * otherwise.
+ *
+ * Must be called with the ble_hs lock NOT held.
+ *
+ * @param conn_handle  Connection handle.
+ * @param event        A BLE_GAP_EVENT_CONN_UPDATE_REQ event.
+ */
+static void
+ble_gap_rx_param_req_reply(uint16_t conn_handle, struct ble_gap_event *event)
+{
+    int rc;
+
+    rc = ble_gap_call_conn_event_cb(event, conn_handle);
+    if (rc == 0) {
+        rc = ble_gap_tx_param_pos_reply(conn_handle,
+                                        event->conn_update_req.self_params);
+        if (rc != 0) {
+            ble_gap_update_failed(conn_handle, rc);
+        }
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+        ble_gap_param_req_reply_done(conn_handle,
+                                     rc == 0 ?
+                                     BLE_GAP_PARAM_REQ_END_ACCEPTED :
+                                     BLE_GAP_PARAM_REQ_END_NONE);
+#endif
+    } else {
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+        if (ble_gap_param_neg_reply_park(conn_handle, false)) {
+            return;
+        }
+#endif
+        rc = ble_gap_tx_param_neg_reply(conn_handle, BLE_ERR_CONN_PARMS);
+        if (rc != 0) {
+            BLE_HS_LOG(ERROR,
+                       "ble_gap_rx_param_req_reply: negative reply "
+                       "failed; conn=%u rc=%d\n",
+                       conn_handle, rc);
+        }
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+        ble_gap_param_req_reply_done(conn_handle,
+                                     rc == 0 ?
+                                     BLE_GAP_PARAM_REQ_END_REJECTED :
+                                     BLE_GAP_PARAM_REQ_END_NONE);
+#endif
+    }
+}
 #endif
 
 void
@@ -11347,7 +12265,6 @@ ble_gap_rx_param_req(const struct ble_hci_ev_le_subev_rem_conn_param_req *ev)
     struct ble_gap_upd_params self_params;
     struct ble_gap_event event;
     uint16_t conn_handle;
-    int rc;
 
     peer_params.itvl_min = le16toh(ev->min_interval);
     peer_params.itvl_max = le16toh(ev->max_interval);
@@ -11376,6 +12293,7 @@ ble_gap_rx_param_req(const struct ble_hci_ev_le_subev_rem_conn_param_req *ev)
         struct ble_hs_conn *conn;
         enum ble_gap_defer_result defer_rc;
         bool defer_app_cb;
+        int rc;
 
         ble_hs_lock();
         conn = ble_hs_conn_find(conn_handle);
@@ -11390,14 +12308,19 @@ ble_gap_rx_param_req(const struct ble_hci_ev_le_subev_rem_conn_param_req *ev)
             defer_rc = ble_gap_defer_event(conn_handle, &event, &meta);
             if (defer_rc == BLE_GAP_DEFER_QUEUED) {
                 /*
-                 * Vol 6 Part B §5.1.7.2 / HCI §7.7.65.6: reply to the Controller
-                 * after queuing; deliver the application callback when the
-                 * deferred events are drained.
+                 * The Controller waits for the Host's answer (Vol 6 Part B
+                 * §5.1.7: the Host "shall either accept or reject this
+                 * request"), given with the Reply or Negative Reply command
+                 * (Vol 4 Part E §7.7.65.6).  Send it when the deferred
+                 * events are drained, after the application callback has
+                 * accepted, edited or rejected the request, as on a
+                 * connection whose BLE_GAP_EVENT_CONNECT was delivered.  If
+                 * the connection ends first, the queued request is discarded
+                 * with it and no reply is sent.  If CONNECT is still pending
+                 * after BLE_GAP_PARAM_REQ_DEFER_TIMEOUT_MS,
+                 * ble_gap_param_req_timer() rejects the request.
                  */
-                rc = ble_gap_tx_param_pos_reply(conn_handle, &self_params);
-                if (rc != 0) {
-                    ble_gap_update_failed(conn_handle, rc);
-                }
+                ble_hs_timer_resched();
                 return;
             }
             if (defer_rc == BLE_GAP_DEFER_FAILED) {
@@ -11405,6 +12328,10 @@ ble_gap_rx_param_req(const struct ble_hci_ev_le_subev_rem_conn_param_req *ev)
                            "ble_gap_rx_param_req: defer failed; conn=%u\n",
                            conn_handle);
                 if (!ble_gap_connect_delivered(conn_handle)) {
+                    ble_gap_param_req_claim(conn_handle);
+                    if (ble_gap_param_neg_reply_park(conn_handle, false)) {
+                        return;
+                    }
                     rc = ble_gap_tx_param_neg_reply(conn_handle,
                                                     BLE_ERR_CONN_PARMS);
                     if (rc != 0) {
@@ -11413,6 +12340,10 @@ ble_gap_rx_param_req(const struct ble_hci_ev_le_subev_rem_conn_param_req *ev)
                                    "failed; conn=%u rc=%d\n",
                                    conn_handle, rc);
                     }
+                    ble_gap_param_req_reply_done(conn_handle,
+                                                 rc == 0 ?
+                                                 BLE_GAP_PARAM_REQ_END_REJECTED :
+                                                 BLE_GAP_PARAM_REQ_END_NONE);
                     return;
                 }
             }
@@ -11420,19 +12351,58 @@ ble_gap_rx_param_req(const struct ble_hci_ev_le_subev_rem_conn_param_req *ev)
             /* NOT_NEEDED, or FAILED after CONNECT was delivered: normal path. */
         }
     }
+
+    /* A request received after BLE_GAP_EVENT_CONNECT is open in the
+     * Controller in the same way as a held one: refuse a local update in
+     * its callback, during its reply and until it is over.  Without this
+     * call ble_gap_update_params() refuses for held requests only.
+     */
+    ble_gap_param_req_claim(conn_handle);
 #endif
 
-    rc = ble_gap_call_conn_event_cb(&event, conn_handle);
-    if (rc == 0) {
-        rc = ble_gap_tx_param_pos_reply(conn_handle, &self_params);
-        if (rc != 0) {
-            ble_gap_update_failed(conn_handle, rc);
-        }
-    } else {
-        ble_gap_tx_param_neg_reply(conn_handle, BLE_ERR_CONN_PARMS);
-    }
+    ble_gap_rx_param_req_reply(conn_handle, &event);
 #endif
 }
+
+#if NIMBLE_BLE_CONNECT && MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+/**
+ * Rejects a peer's LL Connection Parameters Request that
+ * ble_hs_hci_evt_le_conn_parm_req() does not pass to the application,
+ * because its supervision timeout is too short for its interval and
+ * latency.  This Negative Reply is an answer to a request like any other:
+ * ble_gap_update_params() returns BLE_HS_EBUSY until the rejection can be
+ * over (see ble_gap_peer_param_req_open()), and the reply is held while a
+ * Data Length Update procedure that the Host started may be open, or while
+ * a connection update that the Host started is pending (see
+ * ble_gap_param_neg_reply_park()).
+ *
+ * Must be called with the ble_hs lock NOT held.
+ *
+ * @param conn_handle  Connection handle.
+ *
+ * @return             0 on success, or if the Negative Reply is held; the
+ *                         result of the Negative Reply command otherwise.
+ */
+int
+ble_gap_rx_param_req_invalid(uint16_t conn_handle)
+{
+    int rc;
+
+    ble_gap_param_req_claim(conn_handle);
+
+    if (ble_gap_param_neg_reply_park(conn_handle, false)) {
+        return 0;
+    }
+
+    rc = ble_gap_tx_param_neg_reply(conn_handle, BLE_ERR_CONN_PARMS);
+    ble_gap_param_req_reply_done(conn_handle,
+                                 rc == 0 ?
+                                 BLE_GAP_PARAM_REQ_END_REJECTED :
+                                 BLE_GAP_PARAM_REQ_END_NONE);
+
+    return rc;
+}
+#endif
 
 #if NIMBLE_BLE_CONNECT
 static int
@@ -11536,6 +12506,21 @@ ble_gap_update_params(uint16_t conn_handle,
         rc = BLE_HS_ENOTCONN;
         goto done;
     }
+
+#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
+    /* A peer's LL Connection Parameters Request is not over yet, so the
+     * Controller may have that procedure open.  Do not start a second one
+     * over it (Vol 6 Part B §5.3): Controllers differ in how they resolve
+     * the overlap, and not all of them end the local procedure.  The
+     * caller retries once the request is over.
+     */
+    if (ble_gap_peer_param_req_open(conn)) {
+        BLE_HS_LOG(INFO, "GAP update_params: peer conn param request "
+                   "not complete yet; conn_handle=0x%04x\n", conn_handle);
+        rc = BLE_HS_EBUSY;
+        goto done;
+    }
+#endif
 
     /* Don't allow two concurrent updates to the same connection. */
     dup = ble_gap_update_entry_find(conn_handle, NULL);

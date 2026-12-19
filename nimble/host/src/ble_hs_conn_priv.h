@@ -55,6 +55,11 @@ struct ble_gap_deferred_event {
     uint8_t enc_bonded;
     struct ble_gap_upd_params upd_peer;
     struct ble_gap_upd_params upd_self;
+    /* BLE_GAP_EVENT_CONN_UPDATE_REQ only: when the Host stops waiting for
+     * BLE_GAP_EVENT_CONNECT and rejects the request, and whether it did.
+     */
+    ble_npl_time_t upd_exp_os_ticks;
+    uint8_t upd_answered;
 };
 
 /**
@@ -92,9 +97,51 @@ struct ble_hs_conn {
     uint8_t bhc_connect_delivered : 1;
     uint8_t bhc_deferred_draining : 1;
     uint8_t bhc_deferred_inited : 1;
+    /* The host task has taken a peer's LL Connection Parameters Request to
+     * answer it, and its Reply or Negative Reply has not returned yet.
+     */
+    uint8_t bhc_param_req_replying : 1;
+    /* The Reply or Negative Reply to a peer's LL Connection Parameters
+     * Request returned 0 and the peer's procedure may not be over yet:
+     * until bhc_param_exp_os_ticks.
+     */
+    uint8_t bhc_param_rem_closing : 1;
+    /* bhc_param_rem_closing follows a Reply, not a Negative Reply. */
+    uint8_t bhc_param_rem_accepted : 1;
+    /* The application rejected a peer's LL Connection Parameters Request
+     * and the Negative Reply is held while an LE Set Data Length command of
+     * the Host is in flight or the Data Length Update procedure that it
+     * started may be open, or while a connection update that
+     * the Host started is pending: sent by bhc_param_exp_os_ticks.
+     */
+    uint8_t bhc_param_neg_parked : 1;
+    /* While bhc_param_neg_parked: the held Negative Reply is the
+     * rejection of ble_gap_param_req_timer() for a deferred request, which
+     * stays queued, marked as answered.
+     */
+    uint8_t bhc_param_neg_queued : 1;
+    /* An LE Set Data Length command of the Host returned 0 and the Data
+     * Length Update procedure may be open: until
+     * bhc_ll_settle_exp_os_ticks.
+     */
+    uint8_t bhc_ll_settling : 1;
+#if MYNEWT_VAL(BLE_CONN_SUBRATING)
+    /* The connection has a subrate factor above 1. */
+    uint8_t bhc_subrated : 1;
+#endif
+    /* LE Set Data Length commands of the Host for this connection that
+     * have not returned yet, from any task.
+     */
+    uint8_t bhc_ll_settle_cmds;
     uint8_t bhc_deferred_event_cnt;
     uint8_t bhc_deferred_att_cnt;
     uint16_t bhc_deferred_seq;
+    ble_npl_time_t bhc_param_exp_os_ticks;
+    /* While bhc_param_neg_parked: the latest send-by time of the held
+     * Negative Reply.
+     */
+    ble_npl_time_t bhc_param_neg_cap_os_ticks;
+    ble_npl_time_t bhc_ll_settle_exp_os_ticks;
     STAILQ_HEAD(, ble_gap_deferred_event) bhc_deferred_events;
     STAILQ_HEAD(, ble_att_deferred_req) bhc_deferred_att_reqs;
     struct ble_npl_event bhc_deferred_drain_ev;

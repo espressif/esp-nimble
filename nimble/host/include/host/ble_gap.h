@@ -1004,6 +1004,55 @@ struct ble_gap_event {
          * To reject the request, return a non-zero HCI error code.  The value
          * returned is the reject reason given to the controller.
          *
+         * With BLE_DEFER_CONN_EVENTS, a Link-Layer request that arrives
+         * before BLE_GAP_EVENT_CONNECT is held and passed to the application
+         * after that event.  If BLE_GAP_EVENT_CONNECT has not been delivered
+         * within 10 seconds, the host rejects the request itself; the
+         * application is still notified after BLE_GAP_EVENT_CONNECT, but its
+         * return value and 'self_params' are then ignored.
+         *
+         * With BLE_DEFER_CONN_EVENTS, ble_gap_update_params() returns
+         * BLE_HS_EBUSY on the connection from the moment the host has a
+         * peer's request until that request is over:
+         *     o in this event's callback;
+         *     o in the BLE_GAP_EVENT_CONNECT callback when the request
+         *       was held;
+         *     o after returning 0 here, until the
+         *       BLE_GAP_EVENT_CONN_UPDATE with status 0 that reports the
+         *       peer's update, or at the latest 16 * (latency + 1)
+         *       connection events (at least 1 second) after the reply.
+         *       An event that comes while an update started with
+         *       ble_gap_update_params() is pending may report that update
+         *       instead, and does not end the wait.
+         *       That is a hard limit, also when the peer's update is
+         *       still pending; it is 40 seconds on a subrated link;
+         *     o after returning non-zero here, until the rejection has
+         *       been sent and a few connection events have passed
+         *       (10 seconds on a subrated link).
+         * The rejection itself may be sent up to 8 connection events (at
+         * least 100 ms) after the callback returned, while a data length
+         * update that the host started may be open (after connection, or
+         * after ble_gap_set_data_len()), or while a connection update
+         * started with ble_gap_update_params() is pending.  A data length
+         * update started while the rejection is held extends that time,
+         * up to 10 seconds after the callback returned, or until an
+         * LE Set Data Length command still in flight then returns.
+         * While the rejection is held the peer can start no other
+         * Link-Layer procedure.
+         * Start the local update from that status-0 event, or from a
+         * timer that calls again while the result is BLE_HS_EBUSY; never
+         * from a BLE_GAP_EVENT_CONN_UPDATE with a non-zero status.  A
+         * result of 0 from ble_gap_update_params() means that the
+         * Controller took the command, not that the update will run.
+         * Only a request the host has is seen: one that the Controller
+         * raised and the host has not handled yet does not make
+         * ble_gap_update_params() return BLE_HS_EBUSY.  A request whose
+         * supervision timeout is too short for its interval and latency
+         * is rejected by the host without this event;
+         * ble_gap_update_params() returns BLE_HS_EBUSY for a few
+         * connection events after that rejection as well (10 seconds
+         * on a subrated link).
+         *
          * Valid for the following event types:
          *     o BLE_GAP_EVENT_L2CAP_UPDATE_REQ
          *     o BLE_GAP_EVENT_CONN_UPDATE_REQ
@@ -3900,6 +3949,11 @@ int ble_gap_wl_tx_clear(void);
  *                              BLE_HS_EALREADY if a connection update
  *                                  procedure for this connection is already in
  *                                  progress;
+ *                              BLE_HS_EBUSY if a peer's connection parameter
+ *                                  request is not over yet
+ *                                  (BLE_DEFER_CONN_EVENTS): nothing was
+ *                                  started, call again later as
+ *                                  BLE_GAP_EVENT_CONN_UPDATE_REQ describes;
  *                              BLE_HS_EINVAL if requested parameters are
  *                                  invalid;
  *                              Other nonzero on error.
