@@ -2202,7 +2202,9 @@ ble_gap_param_req_free_answered(struct ble_hs_conn *conn,
  * back to the drain after its Negative Reply failed, with a new deadline:
  * unless the link is gone, the request is still open in the Controller, and
  * either the drain or a later pass of the timer answers it.  A link that is
- * gone frees the request with the connection.
+ * gone frees the request with the connection.  The host timer is
+ * rescheduled, since a pass of ble_gap_param_req_timer() that ran before
+ * did not count the new deadline.
  *
  * Must be called with the ble_hs lock NOT held.
  *
@@ -2233,6 +2235,10 @@ ble_gap_param_req_unclaim(uint16_t conn_handle)
         }
     }
     ble_hs_unlock();
+
+    if (answered != NULL) {
+        ble_hs_timer_resched();
+    }
 }
 
 /**
