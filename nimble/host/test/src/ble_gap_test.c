@@ -2741,6 +2741,302 @@ TEST_CASE_SELF(ble_gap_test_case_update_concurrent_hci_fail)
     ble_hs_test_util_assert_mbufs_freed(NULL);
 }
 
+/*****************************************************************************
+ * $data length at connection                                                *
+ *****************************************************************************/
+
+static int ble_gap_test_dl_connect_cnt;
+static int ble_gap_test_dl_connect_status;
+static int ble_gap_test_dl_update_rc;
+
+static const struct ble_gap_upd_params ble_gap_test_dl_upd_params = {
+    .itvl_min = 32,
+    .itvl_max = 32,
+    .latency = 0,
+    .supervision_timeout = 400,
+    .min_ce_len = 0,
+    .max_ce_len = 0,
+};
+
+/* Starts a connection update from the CONNECT callback, as an application
+ * that asks for its parameters at once does.
+ */
+static int
+ble_gap_test_util_dl_connect_cb(struct ble_gap_event *event, void *arg)
+{
+    if (event->type != BLE_GAP_EVENT_CONNECT) {
+        return 0;
+    }
+
+    ble_gap_test_dl_connect_cnt++;
+    ble_gap_test_dl_connect_status = event->connect.status;
+
+    if (event->connect.status == 0) {
+        ble_gap_test_dl_update_rc =
+            ble_gap_update_params(event->connect.conn_handle,
+                                  &ble_gap_test_dl_upd_params);
+    }
+
+    return 0;
+}
+
+static void
+ble_gap_test_util_dl_init(void)
+{
+    ble_gap_test_util_init();
+
+    ble_gap_test_dl_connect_cnt = 0;
+    ble_gap_test_dl_connect_status = -1;
+    ble_gap_test_dl_update_rc = -1;
+}
+
+/* Acknowledges the automatic LE Set Data Length and then the LE Connection
+ * Update, in that order.
+ */
+static void
+ble_gap_test_util_dl_ack_data_len_then_update(uint16_t handle)
+{
+    struct ble_hs_test_util_hci_ack acks[3];
+
+    memset(acks, 0, sizeof acks);
+
+    acks[0].opcode = ble_hs_hci_util_opcode_join(BLE_HCI_OGF_LE,
+                                                 BLE_HCI_OCF_LE_SET_DATA_LEN);
+    put_le16(acks[0].evt_params, handle);
+    acks[0].evt_params_len = 2;
+
+    acks[1].opcode = ble_hs_hci_util_opcode_join(BLE_HCI_OGF_LE,
+                                                 BLE_HCI_OCF_LE_CONN_UPDATE);
+
+    ble_hs_test_util_hci_ack_set_seq(acks);
+}
+
+static void
+ble_gap_test_util_dl_verify_tx_data_len(uint16_t handle)
+{
+    uint8_t param_len;
+    uint8_t *param;
+
+    param = ble_hs_test_util_hci_verify_tx(BLE_HCI_OGF_LE,
+                                           BLE_HCI_OCF_LE_SET_DATA_LEN,
+                                           &param_len);
+    TEST_ASSERT(param_len == sizeof(struct ble_hci_le_set_data_len_cp));
+    TEST_ASSERT(get_le16(param + 0) == handle);
+    TEST_ASSERT(get_le16(param + 2) == BLE_HCI_SUGG_DEF_DATALEN_TX_OCTETS_MAX);
+    TEST_ASSERT(get_le16(param + 4) == BLE_HCI_SUGG_DEF_DATALEN_TX_TIME_MAX);
+}
+
+/* Fails if any HCI command sent since the last clear is LE Set Data
+ * Length.
+ */
+static void
+ble_gap_test_util_dl_verify_no_data_len(void)
+{
+    uint8_t *cmd;
+
+    while ((cmd = ble_hs_test_util_hci_out_first()) != NULL) {
+        TEST_ASSERT(get_le16(cmd) !=
+                    ble_hs_hci_util_opcode_join(BLE_HCI_OGF_LE,
+                                                BLE_HCI_OCF_LE_SET_DATA_LEN));
+    }
+}
+
+static void
+ble_gap_test_util_dl_rx_rem_feat(uint16_t handle)
+{
+    struct ble_hci_ev_le_subev_rd_rem_used_feat evt;
+
+    memset(&evt, 0, sizeof evt);
+    evt.subev_code = BLE_HCI_LE_SUBEV_RD_REM_USED_FEAT;
+    evt.status = BLE_ERR_SUCCESS;
+    evt.conn_handle = htole16(handle);
+    evt.features[0] = BLE_HS_TEST_CONN_FEAT_ALL;
+
+    ble_gap_rx_rd_rem_sup_feat_complete(&evt);
+}
+
+static void
+ble_gap_test_util_dl_rx_rem_ver(uint16_t handle)
+{
+    struct ble_hci_ev_rd_rem_ver_info_cmp evt;
+
+    memset(&evt, 0, sizeof evt);
+    evt.status = BLE_ERR_SUCCESS;
+    evt.conn_handle = htole16(handle);
+
+    ble_gap_rx_rd_rem_ver_info_complete(&evt);
+}
+
+/* As the peripheral: advertising, then LE Connection Complete. */
+static void
+ble_gap_test_util_dl_slave_conn(uint16_t handle, const uint8_t *peer_addr)
+{
+    struct ble_gap_conn_complete evt;
+    int rc;
+
+    rc = ble_hs_test_util_adv_start(BLE_OWN_ADDR_PUBLIC, NULL,
+                                    &ble_hs_test_util_adv_params,
+                                    BLE_HS_FOREVER,
+                                    ble_gap_test_util_dl_connect_cb, NULL,
+                                    0, 0);
+    TEST_ASSERT_FATAL(rc == 0);
+
+    /* The host reads the peer's version first. */
+    ble_hs_test_util_hci_ack_set(
+        ble_hs_hci_util_opcode_join(BLE_HCI_OGF_LINK_CTRL,
+                                    BLE_HCI_OCF_RD_REM_VER_INFO), 0);
+
+    memset(&evt, 0, sizeof evt);
+    evt.status = BLE_ERR_SUCCESS;
+    evt.connection_handle = handle;
+    evt.role = BLE_HCI_LE_CONN_COMPLETE_ROLE_SLAVE;
+    memcpy(evt.peer_addr, peer_addr, 6);
+    evt.conn_itvl = BLE_GAP_INITIAL_CONN_ITVL_MAX;
+    evt.conn_latency = BLE_GAP_INITIAL_CONN_LATENCY;
+    evt.supervision_timeout = BLE_GAP_INITIAL_SUPERVISION_TIMEOUT;
+
+    rc = ble_gap_rx_conn_complete(&evt, 0);
+    TEST_ASSERT_FATAL(rc == 0);
+    TEST_ASSERT(ble_gap_test_dl_connect_cnt == 0);
+}
+
+/* As the central: an update started in the CONNECT callback is sent after
+ * the automatic LE Set Data Length.
+ */
+TEST_CASE_SELF(ble_gap_test_case_update_in_connect_cb_master)
+{
+    static const uint8_t peer_addr[6] = { 1, 2, 3, 4, 5, 6 };
+    struct ble_gap_upd_params params;
+    struct ble_gap_conn_complete evt;
+    ble_addr_t addr;
+    int rc;
+
+    ble_gap_test_util_dl_init();
+
+    addr.type = BLE_ADDR_PUBLIC;
+    memcpy(addr.val, peer_addr, 6);
+    rc = ble_hs_test_util_connect(BLE_OWN_ADDR_PUBLIC, &addr, 0, NULL,
+                                  ble_gap_test_util_dl_connect_cb, NULL, 0);
+    TEST_ASSERT_FATAL(rc == 0);
+
+    ble_hs_test_util_hci_ack_set(
+        ble_hs_hci_util_opcode_join(BLE_HCI_OGF_LE,
+                                    BLE_HCI_OCF_LE_RD_REM_FEAT), 0);
+
+    memset(&evt, 0, sizeof evt);
+    evt.status = BLE_ERR_SUCCESS;
+    evt.connection_handle = 2;
+    evt.role = BLE_HCI_LE_CONN_COMPLETE_ROLE_MASTER;
+    memcpy(evt.peer_addr, peer_addr, 6);
+    evt.conn_itvl = BLE_GAP_INITIAL_CONN_ITVL_MAX;
+    evt.conn_latency = BLE_GAP_INITIAL_CONN_LATENCY;
+    evt.supervision_timeout = BLE_GAP_INITIAL_SUPERVISION_TIMEOUT;
+    rc = ble_gap_rx_conn_complete(&evt, 0);
+    TEST_ASSERT_FATAL(rc == 0);
+
+    /* The central reads the peer's version after its features. */
+    ble_hs_test_util_hci_ack_set(
+        ble_hs_hci_util_opcode_join(BLE_HCI_OGF_LINK_CTRL,
+                                    BLE_HCI_OCF_RD_REM_VER_INFO), 0);
+    ble_gap_test_util_dl_rx_rem_feat(2);
+    TEST_ASSERT(ble_gap_test_dl_connect_cnt == 0);
+
+    ble_hs_test_util_hci_out_clear();
+    ble_gap_test_util_dl_ack_data_len_then_update(2);
+    ble_gap_test_util_dl_rx_rem_ver(2);
+
+    TEST_ASSERT(ble_gap_test_dl_connect_cnt == 1);
+    TEST_ASSERT(ble_gap_test_dl_connect_status == 0);
+    TEST_ASSERT(ble_gap_test_dl_update_rc == 0);
+
+    ble_gap_test_util_dl_verify_tx_data_len(2);
+    params = ble_gap_test_dl_upd_params;
+    ble_gap_test_util_verify_tx_update_conn(&params);
+    TEST_ASSERT(ble_hs_test_util_hci_out_first() == NULL);
+
+    ble_hs_test_util_assert_mbufs_freed(NULL);
+}
+
+/* As the peripheral: the same order. */
+TEST_CASE_SELF(ble_gap_test_case_update_in_connect_cb_slave)
+{
+    static const uint8_t peer_addr[6] = { 1, 2, 3, 4, 5, 6 };
+    struct ble_gap_upd_params params;
+
+    ble_gap_test_util_dl_init();
+
+    ble_gap_test_util_dl_slave_conn(2, peer_addr);
+
+    /* The peripheral reads the peer's features after its version. */
+    ble_hs_test_util_hci_ack_set(
+        ble_hs_hci_util_opcode_join(BLE_HCI_OGF_LE,
+                                    BLE_HCI_OCF_LE_RD_REM_FEAT), 0);
+    ble_gap_test_util_dl_rx_rem_ver(2);
+    TEST_ASSERT(ble_gap_test_dl_connect_cnt == 0);
+
+    ble_hs_test_util_hci_out_clear();
+    ble_gap_test_util_dl_ack_data_len_then_update(2);
+    ble_gap_test_util_dl_rx_rem_feat(2);
+
+    TEST_ASSERT(ble_gap_test_dl_connect_cnt == 1);
+    TEST_ASSERT(ble_gap_test_dl_connect_status == 0);
+    TEST_ASSERT(ble_gap_test_dl_update_rc == 0);
+
+    ble_gap_test_util_dl_verify_tx_data_len(2);
+    params = ble_gap_test_dl_upd_params;
+    ble_gap_test_util_verify_tx_update_conn(&params);
+    TEST_ASSERT(ble_hs_test_util_hci_out_first() == NULL);
+
+    ble_hs_test_util_assert_mbufs_freed(NULL);
+}
+
+/* A connection that fails sends no LE Set Data Length, in either role. */
+TEST_CASE_SELF(ble_gap_test_case_conn_fail_no_data_len)
+{
+    static const uint8_t peer_addr[6] = { 1, 2, 3, 4, 5, 6 };
+    struct ble_gap_conn_complete evt;
+    ble_addr_t addr;
+    int rc;
+
+    /*** Central: LE Connection Complete with an error. */
+    ble_gap_test_util_dl_init();
+
+    addr.type = BLE_ADDR_PUBLIC;
+    memcpy(addr.val, peer_addr, 6);
+    rc = ble_hs_test_util_connect(BLE_OWN_ADDR_PUBLIC, &addr, 0, NULL,
+                                  ble_gap_test_util_dl_connect_cb, NULL, 0);
+    TEST_ASSERT_FATAL(rc == 0);
+
+    ble_hs_test_util_hci_out_clear();
+
+    memset(&evt, 0, sizeof evt);
+    evt.status = BLE_ERR_CONN_ESTABLISHMENT;
+    rc = ble_gap_rx_conn_complete(&evt, 0);
+    TEST_ASSERT(rc == 0);
+
+    TEST_ASSERT(ble_gap_test_dl_connect_cnt == 1);
+    TEST_ASSERT(ble_gap_test_dl_connect_status ==
+                BLE_HS_HCI_ERR(BLE_ERR_CONN_ESTABLISHMENT));
+    TEST_ASSERT(ble_gap_test_dl_update_rc == -1);
+    ble_gap_test_util_dl_verify_no_data_len();
+
+    /*** Peripheral: the link drops before CONNECT was reported. */
+    ble_gap_test_util_dl_init();
+
+    ble_gap_test_util_dl_slave_conn(2, peer_addr);
+
+    ble_hs_test_util_hci_out_clear();
+    ble_hs_test_util_hci_rx_disconn_complete_event(
+        2, 0, BLE_ERR_CONN_SPVN_TMO);
+
+    TEST_ASSERT(ble_gap_test_dl_connect_cnt == 1);
+    TEST_ASSERT(ble_gap_test_dl_connect_status == BLE_HS_EAGAIN);
+    TEST_ASSERT(ble_gap_test_dl_update_rc == -1);
+    ble_gap_test_util_dl_verify_no_data_len();
+
+    ble_hs_test_util_assert_mbufs_freed(NULL);
+}
+
 TEST_SUITE(ble_gap_test_suite_update_conn)
 {
     ble_gap_test_case_update_conn_good();
@@ -2754,6 +3050,9 @@ TEST_SUITE(ble_gap_test_suite_update_conn)
     ble_gap_test_case_update_concurrent_good();
     ble_gap_test_case_update_concurrent_hci_fail();
     ble_gap_test_case_update_conn_verify_params();
+    ble_gap_test_case_update_in_connect_cb_master();
+    ble_gap_test_case_update_in_connect_cb_slave();
+    ble_gap_test_case_conn_fail_no_data_len();
 }
 
 /*****************************************************************************
