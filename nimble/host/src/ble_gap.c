@@ -2224,10 +2224,11 @@ ble_gap_param_req_unclaim(uint16_t conn_handle)
  * application and sends no second reply.  Once CONNECT is delivered the drain
  * answers the request instead, and a request whose connection ends first is
  * freed with it, unanswered.  If the Negative Reply fails, the request is
- * given back to the drain with a new deadline.  The reply is held as the
- * application's would be (ble_gap_param_neg_reply_park()) if a procedure
- * that the Host started is open on the link, which before CONNECT can only
- * be one an application started on a handle it found by other means.
+ * given back to the drain with a new deadline (a held reply: if CONNECT is
+ * still pending when it fails).  The reply is held as the application's
+ * would be (ble_gap_param_neg_reply_park()) if a procedure that the Host
+ * started is open on the link, which before CONNECT can only be one an
+ * application started on a handle it found by other means.
  *
  * @return                      The number of ticks until the next deadline,
  *                                  or BLE_HS_FOREVER if there is none.
@@ -2315,6 +2316,12 @@ ble_gap_param_req_timer(void)
  * the window it was held for has closed and no local connection update is
  * pending, or at its send-by time.
  *
+ * If the Negative Reply fails while BLE_GAP_EVENT_CONNECT is still pending,
+ * a queued request marked as answered is given back to the drain
+ * (ble_gap_param_req_unclaim()), as when ble_gap_param_req_timer() sends
+ * its reply at once: the Controller has one request open, and the drain or
+ * the timer answers it.  After CONNECT nothing is given back.
+ *
  * @return                      The number of ticks until the next held
  *                                  reply is due, or BLE_HS_FOREVER if there
  *                                  is none.
@@ -2385,6 +2392,8 @@ ble_gap_param_neg_parked_timer(void)
                            "ble_gap_param_neg_parked_timer: negative reply "
                            "failed; conn=%u rc=%d\n",
                            conn_handle, rc);
+                /* No-op after CONNECT or with no answered request queued. */
+                ble_gap_param_req_unclaim(conn_handle);
             }
             ble_gap_param_req_reply_done(conn_handle,
                                          rc == 0 ?
