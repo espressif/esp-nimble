@@ -715,6 +715,9 @@ ble_hs_event_rx_hci_ev(struct ble_npl_event *ev)
 static void
 ble_hs_event_tx_notify(struct ble_npl_event *ev)
 {
+#if BLE_GATTC_LIST_AT_TX
+    ble_gatts_indicate_tx_events();
+#endif
     ble_gatts_tx_notifications();
 }
 #endif

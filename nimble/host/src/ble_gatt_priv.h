@@ -131,8 +131,8 @@ void ble_gatts_indicate_fail_notconn(uint16_t conn_handle);
 
 void ble_gattc_rx_err(uint16_t conn_handle, uint16_t cid, uint16_t handle, uint16_t status);
 void ble_gattc_rx_mtu(uint16_t conn_handle, uint16_t cid, int status, uint16_t chan_mtu);
-void ble_gattc_rx_read_type_adata(uint16_t conn_handle, uint16_t cid,
-                                  struct ble_att_read_type_adata *adata);
+int ble_gattc_rx_read_type_adata(uint16_t conn_handle, uint16_t cid,
+                                 struct ble_att_read_type_adata *adata);
 void ble_gattc_rx_read_type_complete(uint16_t conn_handle, uint16_t cid, int status);
 void ble_gattc_rx_read_rsp(uint16_t conn_handle, uint16_t cid, int status,
                            struct os_mbuf **rxom);
@@ -161,6 +161,18 @@ int32_t ble_gattc_timer(void);
 
 int ble_gattc_any_jobs(void);
 int ble_gattc_init(void);
+
+#define BLE_GATTC_LIST_AT_TX                                    \
+    (MYNEWT_VAL(BLE_GATTC_REGISTER_BEFORE_TX) &&                \
+     (MYNEWT_VAL(BLE_GATTC) || MYNEWT_VAL(BLE_GATTS)))
+
+#if BLE_GATTC_LIST_AT_TX
+void *ble_gattc_tx_list_locked(uint16_t conn_handle, uint16_t cid);
+int ble_gattc_tx_done_locked(void *tx, int rc, bool indicate);
+#if MYNEWT_VAL(BLE_GATTS)
+void ble_gatts_indicate_tx_events(void);
+#endif
+#endif
 #if MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
 void ble_gattc_deinit(void);
 #endif

@@ -116,15 +116,56 @@ ble_att_tx_with_conn(struct ble_hs_conn *conn, struct ble_l2cap_chan *chan, stru
     return 0;
 }
 
+#if BLE_GATTC_LIST_AT_TX
+/* A cancelling execute-write has no procedure waiting for it. */
+static bool
+ble_att_tx_is_proc_req(const struct os_mbuf *txom, uint8_t *out_op)
+{
+    uint8_t op;
+    uint8_t flags;
+
+    *out_op = 0;
+    if (os_mbuf_copydata(txom, 0, 1, &op) != 0 ||
+        !ble_att_is_request_op(op)) {
+        return false;
+    }
+    *out_op = op;
+
+    if (op == BLE_ATT_OP_EXEC_WRITE_REQ &&
+        os_mbuf_copydata(txom, 1, 1, &flags) == 0 &&
+        flags == BLE_ATT_EXEC_WRITE_F_CANCEL) {
+        return false;
+    }
+
+    return true;
+}
+#endif
+
 int
 ble_att_tx(uint16_t conn_handle, uint16_t cid, struct os_mbuf *txom)
 {
     struct ble_l2cap_chan *chan;
     struct ble_hs_conn *conn;
     int rc;
+#if BLE_GATTC_LIST_AT_TX
+    bool proc_req;
+    uint8_t op;
+    void *gattc_tx;
+
+    proc_req = ble_att_tx_is_proc_req(txom, &op);
+    gattc_tx = NULL;
+#endif
 
 #if MYNEWT_VAL(BLE_EATT_CHAN_NUM) > 0
     if (ble_hs_cfg.eatt && cid != BLE_L2CAP_CID_ATT) {
+#if BLE_GATTC_LIST_AT_TX
+        /* The EATT send runs outside ble_hs_lock(). */
+        if (proc_req) {
+            ble_hs_lock();
+            gattc_tx = ble_gattc_tx_list_locked(conn_handle, cid);
+            ble_hs_unlock();
+        }
+#endif
         rc = ble_eatt_tx(conn_handle, cid, txom);
         /* ESTALLED: L2CAP owns the PDU. TX_UNSTALLED retries it. A non-zero
          * status frees it and is not an ATT error.
@@ -133,7 +174,16 @@ ble_att_tx(uint16_t conn_handle, uint16_t cid, struct os_mbuf *txom)
          * Both are reported as accepted. A later drop is not delivered as
          * an ATT or GATT error.
          */
-        return (rc == BLE_HS_ESTALLED || rc == BLE_HS_EBUSY) ? 0 : rc;
+        rc = (rc == BLE_HS_ESTALLED || rc == BLE_HS_EBUSY) ? 0 : rc;
+#if BLE_GATTC_LIST_AT_TX
+        if (gattc_tx != NULL) {
+            ble_hs_lock();
+            rc = ble_gattc_tx_done_locked(gattc_tx, rc,
+                                          op == BLE_ATT_OP_INDICATE_REQ);
+            ble_hs_unlock();
+        }
+#endif
+        return rc;
     }
 #endif
 
@@ -146,7 +196,21 @@ ble_att_tx(uint16_t conn_handle, uint16_t cid, struct os_mbuf *txom)
         return rc;
     }
 
+#if BLE_GATTC_LIST_AT_TX
+    if (proc_req) {
+        gattc_tx = ble_gattc_tx_list_locked(conn_handle, BLE_L2CAP_CID_ATT);
+    }
+#endif
+
     rc = ble_att_tx_with_conn(conn, chan, txom);
+
+#if BLE_GATTC_LIST_AT_TX
+    if (gattc_tx != NULL) {
+        rc = ble_gattc_tx_done_locked(gattc_tx, rc,
+                                      op == BLE_ATT_OP_INDICATE_REQ);
+    }
+#endif
+
     ble_hs_unlock();
     return rc;
 }
