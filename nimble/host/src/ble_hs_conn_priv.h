@@ -55,6 +55,11 @@ struct ble_gap_deferred_event {
     uint8_t enc_bonded;
     struct ble_gap_upd_params upd_peer;
     struct ble_gap_upd_params upd_self;
+    /* BLE_GAP_EVENT_CONN_UPDATE_REQ only: when the Host stops waiting for
+     * BLE_GAP_EVENT_CONNECT and rejects the request, and whether it did.
+     */
+    ble_npl_time_t upd_exp_os_ticks;
+    uint8_t upd_answered;
 };
 
 /**
@@ -92,6 +97,10 @@ struct ble_hs_conn {
     uint8_t bhc_connect_delivered : 1;
     uint8_t bhc_deferred_draining : 1;
     uint8_t bhc_deferred_inited : 1;
+    /* The host task has taken a held LL Connection Parameters Request to
+     * answer it, and its Reply or Negative Reply has not returned yet.
+     */
+    uint8_t bhc_param_req_replying : 1;
     uint8_t bhc_deferred_event_cnt;
     uint8_t bhc_deferred_att_cnt;
     uint16_t bhc_deferred_seq;
