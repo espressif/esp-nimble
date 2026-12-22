@@ -27,15 +27,15 @@
 #include "host/ble_hs_log.h"
 
 #if NIMBLE_BLE_CONNECT
-static const ble_uuid_t *uuid_ccc =
-        BLE_UUID16_DECLARE(BLE_GATT_DSC_CLT_CFG_UUID16);
+static const ble_uuid16_t uuid_ccc =
+    BLE_UUID16_INIT(BLE_GATT_DSC_CLT_CFG_UUID16);
 
 #if MYNEWT_VAL(BLE_CPFD_CAFD)
-static const ble_uuid_t *uuid_cpfd =
-        BLE_UUID16_DECLARE(BLE_GATT_DSC_CLT_PRE_FMT16);
+static const ble_uuid16_t uuid_cpfd =
+    BLE_UUID16_INIT(BLE_GATT_DSC_CLT_PRE_FMT16);
 
-static const ble_uuid_t *uuid_cafd =
-        BLE_UUID16_DECLARE(BLE_GATT_DSC_CLT_AGG_FMT16);
+static const ble_uuid16_t uuid_cafd =
+    BLE_UUID16_INIT(BLE_GATT_DSC_CLT_AGG_FMT16);
 #endif
 
 static const char * const ble_gatt_chr_f_names[] = {
@@ -142,7 +142,7 @@ ble_gatt_show_local_chr(const struct ble_gatt_svc_def *svc,
             console_printf("ccc descriptor\n");
             console_printf("%" FIELD_INDENT "s %" FIELD_NAME_LEN "s "
                            "%s\n", " ", "uuid",
-                           ble_uuid_to_str(uuid_ccc, uuid_buf));
+                           ble_uuid_to_str(&uuid_ccc.u, uuid_buf));
             console_printf("%" FIELD_INDENT "s %" FIELD_NAME_LEN "s "
                            "%d\n", " ", "handle", handle);
             console_printf("%" FIELD_INDENT "s %" FIELD_NAME_LEN "s "
@@ -160,7 +160,7 @@ ble_gatt_show_local_chr(const struct ble_gatt_svc_def *svc,
             console_printf("cpf descriptor\n");
             console_printf("%" FIELD_INDENT "s %" FIELD_NAME_LEN "s "
                            "%s\n", " ", "uuid",
-                           ble_uuid_to_str(uuid_cpfd, uuid_buf));
+                           ble_uuid_to_str(&uuid_cpfd.u, uuid_buf));
             console_printf("%" FIELD_INDENT "s %" FIELD_NAME_LEN "s "
                            "%d\n", " ", "handle", handle);
             console_printf("%" FIELD_INDENT "s %" FIELD_NAME_LEN "s "
@@ -177,7 +177,7 @@ ble_gatt_show_local_chr(const struct ble_gatt_svc_def *svc,
             console_printf("caf descriptor\n");
             console_printf("%" FIELD_INDENT "s %" FIELD_NAME_LEN "s "
                            "%s\n", " ", "uuid",
-                           ble_uuid_to_str(uuid_cafd, uuid_buf));
+                           ble_uuid_to_str(&uuid_cafd.u, uuid_buf));
             console_printf("%" FIELD_INDENT "s %" FIELD_NAME_LEN "s "
                            "%d\n", " ", "handle", handle);
             console_printf("%" FIELD_INDENT "s %" FIELD_NAME_LEN "s "

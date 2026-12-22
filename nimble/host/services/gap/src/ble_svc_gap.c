@@ -111,7 +111,7 @@ static const struct ble_gatt_svc_def ble_svc_gap_defs[] = {
         /*** Service: GAP. */
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
         .uuid = &uuid_svc_gap.u,
-        .characteristics = (struct ble_gatt_chr_def[]) { {
+        .characteristics = (const struct ble_gatt_chr_def[]) { {
             /*** Characteristic: Device Name. */
             .uuid = &uuid_chr_device_name.u,
             .access_cb = ble_svc_gap_access,

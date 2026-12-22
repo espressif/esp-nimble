@@ -114,15 +114,22 @@ ble_svc_prox_chr_write(struct os_mbuf *om, uint16_t min_len,
                        uint16_t max_len, void *dst,
                        uint16_t *len);
 
+static const ble_uuid16_t uuid_svc_link_loss = BLE_UUID16_INIT(BLE_SVC_LINK_LOSS_UUID16);
+static const ble_uuid16_t uuid_svc_immediate_alert = BLE_UUID16_INIT(BLE_SVC_IMMEDIATE_ALERT_UUID16);
+static const ble_uuid16_t uuid_svc_tx_power = BLE_UUID16_INIT(BLE_SVC_TX_POWER_UUID16);
+static const ble_uuid16_t uuid_chr_alert_lvl = BLE_UUID16_INIT(BLE_SVC_PROX_CHR_UUID16_ALERT_LVL);
+static const ble_uuid16_t uuid_chr_tx_pwr_lvl = BLE_UUID16_INIT(BLE_SVC_PROX_CHR_UUID16_TX_PWR_LVL);
+static const ble_uuid16_t uuid_dsc_prsntn_format = BLE_UUID16_INIT(BLE_SVC_PROX_DSC_UUID16_PRSNTN_FORMAT);
+
 static const struct ble_gatt_svc_def ble_svc_prox_defs[] = {
     {
         /*** Link Loss Service. */
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = BLE_UUID16_DECLARE(BLE_SVC_LINK_LOSS_UUID16),
-        .characteristics = (struct ble_gatt_chr_def[])
+        .uuid = &uuid_svc_link_loss.u,
+        .characteristics = (const struct ble_gatt_chr_def[])
         { {
                 /** Alert level characteristic */
-                .uuid = BLE_UUID16_DECLARE(BLE_SVC_PROX_CHR_UUID16_ALERT_LVL),
+                .uuid = &uuid_chr_alert_lvl.u,
                 .access_cb = ble_svc_prox_link_loss_access,
                 .val_handle = &ble_svc_prox_link_loss_val_handle,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_NOTIFY,
@@ -134,11 +141,11 @@ static const struct ble_gatt_svc_def ble_svc_prox_defs[] = {
     {
         /*** Immediate Alert Service. */
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = BLE_UUID16_DECLARE(BLE_SVC_IMMEDIATE_ALERT_UUID16),
-        .characteristics = (struct ble_gatt_chr_def[])
+        .uuid = &uuid_svc_immediate_alert.u,
+        .characteristics = (const struct ble_gatt_chr_def[])
         { {
                 /** Alert level characteristic */
-                .uuid = BLE_UUID16_DECLARE(BLE_SVC_PROX_CHR_UUID16_ALERT_LVL),
+                .uuid = &uuid_chr_alert_lvl.u,
                 .access_cb = ble_svc_prox_imm_alert_access,
                 .val_handle = &ble_svc_prox_immediate_alert_loc_val_handle,
                 .flags = BLE_GATT_CHR_F_WRITE_NO_RSP,
@@ -150,19 +157,19 @@ static const struct ble_gatt_svc_def ble_svc_prox_defs[] = {
     {
         /*** TX Power Service. */
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = BLE_UUID16_DECLARE(BLE_SVC_TX_POWER_UUID16),
-        .characteristics = (struct ble_gatt_chr_def[])
+        .uuid = &uuid_svc_tx_power.u,
+        .characteristics = (const struct ble_gatt_chr_def[])
         { {
                 /** TX Power Level Characteristic */
-                .uuid = BLE_UUID16_DECLARE(BLE_SVC_PROX_CHR_UUID16_TX_PWR_LVL),
+                .uuid = &uuid_chr_tx_pwr_lvl.u,
                 .access_cb = ble_svc_prox_tx_pwr_access,
                 .val_handle = &ble_svc_prox_tx_pwr_lvl_val_handle,
                 .flags = BLE_GATT_CHR_F_READ,
-                .descriptors = (struct ble_gatt_dsc_def[])
+                .descriptors = (struct ble_gatt_dsc_def *)(const struct ble_gatt_dsc_def[])
                 {
                     {
                         /** Presentation Format Descriptor */
-                        .uuid = BLE_UUID16_DECLARE(BLE_SVC_PROX_DSC_UUID16_PRSNTN_FORMAT),
+                        .uuid = &uuid_dsc_prsntn_format.u,
                         .att_flags = BLE_ATT_F_READ,
                         .access_cb = ble_svc_prox_tx_pwr_access,
                     }, {

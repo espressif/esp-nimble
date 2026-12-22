@@ -69,21 +69,21 @@ struct ble_gatts_aware_state ble_gatts_conn_aware_states[MYNEWT_VAL(BLE_STORE_MA
 #endif
 
 #if MYNEWT_VAL(BLE_GATTS)
-static const ble_uuid_t *uuid_pri =
-    BLE_UUID16_DECLARE(BLE_ATT_UUID_PRIMARY_SERVICE);
-static const ble_uuid_t *uuid_sec =
-    BLE_UUID16_DECLARE(BLE_ATT_UUID_SECONDARY_SERVICE);
-static const ble_uuid_t *uuid_inc =
-    BLE_UUID16_DECLARE(BLE_ATT_UUID_INCLUDE);
-static const ble_uuid_t *uuid_chr =
-    BLE_UUID16_DECLARE(BLE_ATT_UUID_CHARACTERISTIC);
-static const ble_uuid_t *uuid_ccc =
-    BLE_UUID16_DECLARE(BLE_GATT_DSC_CLT_CFG_UUID16);
+static const ble_uuid16_t uuid_pri =
+    BLE_UUID16_INIT(BLE_ATT_UUID_PRIMARY_SERVICE);
+static const ble_uuid16_t uuid_sec =
+    BLE_UUID16_INIT(BLE_ATT_UUID_SECONDARY_SERVICE);
+static const ble_uuid16_t uuid_inc =
+    BLE_UUID16_INIT(BLE_ATT_UUID_INCLUDE);
+static const ble_uuid16_t uuid_chr =
+    BLE_UUID16_INIT(BLE_ATT_UUID_CHARACTERISTIC);
+static const ble_uuid16_t uuid_ccc =
+    BLE_UUID16_INIT(BLE_GATT_DSC_CLT_CFG_UUID16);
 #if MYNEWT_VAL(BLE_CPFD_CAFD)
-static const ble_uuid_t *uuid_cpf =
-    BLE_UUID16_DECLARE(BLE_GATT_DSC_CLT_PRE_FMT16);
-static const ble_uuid_t *uuid_caf =
-    BLE_UUID16_DECLARE(BLE_GATT_DSC_CLT_AGG_FMT16);
+static const ble_uuid16_t uuid_cpf =
+    BLE_UUID16_INIT(BLE_GATT_DSC_CLT_PRE_FMT16);
+static const ble_uuid16_t uuid_caf =
+    BLE_UUID16_INIT(BLE_GATT_DSC_CLT_AGG_FMT16);
 #endif
 
 static const struct ble_gatt_svc_def **ble_gatts_svc_defs;
@@ -791,7 +791,7 @@ ble_gatts_register_inc(struct ble_gatts_svc_entry *entry)
     BLE_HS_DBG_ASSERT(entry->handle != 0);
     BLE_HS_DBG_ASSERT(entry->end_group_handle != 0xffff);
 
-    rc = ble_att_svr_register(uuid_inc, BLE_ATT_F_READ, 0, &handle,
+    rc = ble_att_svr_register(&uuid_inc.u, BLE_ATT_F_READ, 0, &handle,
                               ble_gatts_inc_access, entry);
     if (rc != 0) {
         return rc;
@@ -1194,7 +1194,7 @@ static int
 ble_gatts_register_clt_cfg_dsc(uint16_t *att_handle, uint8_t cccd_flags)
 {
     int rc;
-    rc = ble_att_svr_register(uuid_ccc, cccd_flags, 0,
+    rc = ble_att_svr_register(&uuid_ccc.u, cccd_flags, 0,
                               att_handle, ble_gatts_clt_cfg_access, NULL);
     if (rc != 0) {
         return rc;
@@ -1293,7 +1293,7 @@ ble_gatts_register_cpfds(const struct ble_gatt_cpfd *cpfds)
     }
 
     for (idx = 0; cpfds[idx].format != 0; idx++) {
-        rc = ble_att_svr_register(uuid_cpf, BLE_ATT_F_READ, 0, &first_cpfd_handle,
+        rc = ble_att_svr_register(&uuid_cpf.u, BLE_ATT_F_READ, 0, &first_cpfd_handle,
                                   ble_gatts_cpfd_access, (void *)(cpfds + idx));
         if (rc != 0) {
             return rc;
@@ -1318,7 +1318,7 @@ ble_gatts_register_cpfds(const struct ble_gatt_cpfd *cpfds)
          * Using that and the handle of this descriptor we can
          * find the handles all CPFDs.
          */
-        rc = ble_att_svr_register(uuid_caf, BLE_ATT_F_READ, 0, NULL,
+        rc = ble_att_svr_register(&uuid_caf.u, BLE_ATT_F_READ, 0, NULL,
                                   ble_gatts_cafd_access, (void *)(first_cpfd_entry));
         if (rc != 0) {
             return rc;
@@ -1362,7 +1362,7 @@ ble_gatts_register_chr(const struct ble_gatt_svc_def *svc,
     /* Register characteristic definition attribute (cast away const on
      * callback arg).
      */
-    rc = ble_att_svr_register(uuid_chr, BLE_ATT_F_READ, 0, &def_handle,
+    rc = ble_att_svr_register(&uuid_chr.u, BLE_ATT_F_READ, 0, &def_handle,
                               ble_gatts_chr_def_access, (void *)chr);
     if (rc != 0) {
         return rc;
@@ -1430,11 +1430,11 @@ ble_gatts_svc_type_to_uuid(uint8_t svc_type, const ble_uuid_t **uuid)
 {
     switch (svc_type) {
     case BLE_GATT_SVC_TYPE_PRIMARY:
-        *uuid = uuid_pri;
+        *uuid = &uuid_pri.u;
         return 0;
 
     case BLE_GATT_SVC_TYPE_SECONDARY:
-        *uuid = uuid_sec;
+        *uuid = &uuid_sec.u;
         return 0;
 
     default:

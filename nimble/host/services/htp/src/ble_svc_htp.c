@@ -81,40 +81,47 @@ ble_svc_htp_ctx_deinit()
 }
 #endif
 
+static const ble_uuid16_t uuid_svc_htp = BLE_UUID16_INIT(BLE_SVC_HTP_UUID16);
+static const ble_uuid16_t uuid_chr_temp_measurement = BLE_UUID16_INIT(BLE_SVC_HTP_CHR_UUID16_TEMP_MEASUREMENT);
+static const ble_uuid16_t uuid_chr_temp_type = BLE_UUID16_INIT(BLE_SVC_HTP_CHR_UUID16_TEMP_TYPE);
+static const ble_uuid16_t uuid_chr_intermediate_temp = BLE_UUID16_INIT(BLE_SVC_HTP_CHR_UUID16_INTERMEDIATE_TEMP);
+static const ble_uuid16_t uuid_chr_measurement_itvl = BLE_UUID16_INIT(BLE_SVC_HTP_CHR_UUID16_MEASUREMENT_ITVL);
+static const ble_uuid16_t uuid_dsc_valid_range = BLE_UUID16_INIT(BLE_SVC_HTP_DSC_UUID16_VALID_RANGE);
+
 static const struct ble_gatt_svc_def ble_svc_htp_defs[] = {
     {
         /*** Health Thermometer Service. */
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = BLE_UUID16_DECLARE(BLE_SVC_HTP_UUID16),
-        .characteristics = (struct ble_gatt_chr_def[])
+        .uuid = &uuid_svc_htp.u,
+        .characteristics = (const struct ble_gatt_chr_def[])
         { {
                 /** Temperature Measurement Characteristic */
-                .uuid = BLE_UUID16_DECLARE(BLE_SVC_HTP_CHR_UUID16_TEMP_MEASUREMENT),
+                .uuid = &uuid_chr_temp_measurement.u,
                 .access_cb = ble_svc_htp_access,
                 .val_handle = &ble_svc_htp_temp_measurement_val_handle,
                 .flags = BLE_GATT_CHR_F_INDICATE,
             }, {
                 /** Temperature Type Characteristic */
-                .uuid = BLE_UUID16_DECLARE(BLE_SVC_HTP_CHR_UUID16_TEMP_TYPE),
+                .uuid = &uuid_chr_temp_type.u,
                 .access_cb = ble_svc_htp_access,
                 .val_handle = &ble_svc_htp_temp_type_val_handle,
                 .flags = BLE_GATT_CHR_F_READ,
             }, {
                 /** Intermediate Temperature Characteristic */
-                .uuid = BLE_UUID16_DECLARE(BLE_SVC_HTP_CHR_UUID16_INTERMEDIATE_TEMP),
+                .uuid = &uuid_chr_intermediate_temp.u,
                 .access_cb = ble_svc_htp_access,
                 .val_handle = &ble_svc_htp_intr_temp_val_handle,
                 .flags = BLE_GATT_CHR_F_NOTIFY,
             }, {
                 /** Temperature Measurement Interval Characteristic */
-                .uuid = BLE_UUID16_DECLARE(BLE_SVC_HTP_CHR_UUID16_MEASUREMENT_ITVL),
+                .uuid = &uuid_chr_measurement_itvl.u,
                 .access_cb = ble_svc_htp_access,
                 .val_handle = &ble_svc_htp_msr_itvl_val_handle,
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_INDICATE,
-                .descriptors = (struct ble_gatt_dsc_def[])
+                .descriptors = (struct ble_gatt_dsc_def *)(const struct ble_gatt_dsc_def[])
                 {
                     {
-                        .uuid = BLE_UUID16_DECLARE(BLE_SVC_HTP_DSC_UUID16_VALID_RANGE),
+                        .uuid = &uuid_dsc_valid_range.u,
                         .att_flags = BLE_ATT_F_READ,
                         .access_cb = ble_svc_htp_access,
                     }, {
