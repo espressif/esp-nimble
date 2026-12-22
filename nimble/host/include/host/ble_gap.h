@@ -829,6 +829,23 @@ struct ble_gap_event {
          * To reject the request, return a non-zero HCI error code.  The value
          * returned is the reject reason given to the controller.
          *
+         * With BLE_DEFER_CONN_EVENTS, a Link-Layer request that arrives
+         * before BLE_GAP_EVENT_CONNECT is held and passed to the application
+         * after that event.  If BLE_GAP_EVENT_CONNECT has not been delivered
+         * within 10 seconds, the host rejects the request itself; the
+         * application is still notified after BLE_GAP_EVENT_CONNECT, but its
+         * return value and 'self_params' are then ignored.
+         *
+         * Until the host has answered such a held request,
+         * ble_gap_update_params() on that connection returns BLE_HS_EBUSY:
+         * in the BLE_GAP_EVENT_CONNECT callback, and in this event's
+         * callback for that request.  Call it again after this event's
+         * callback has returned.  Only a request the host has already
+         * queued is seen: one that the host handles after
+         * BLE_GAP_EVENT_CONNECT, also when the Controller raised it just
+         * before, does not make ble_gap_update_params() return
+         * BLE_HS_EBUSY.
+         *
          * Valid for the following event types:
          *     o BLE_GAP_EVENT_L2CAP_UPDATE_REQ
          *     o BLE_GAP_EVENT_CONN_UPDATE_REQ
@@ -3594,6 +3611,13 @@ int ble_gap_wl_set(const ble_addr_t *addrs, uint8_t white_list_count);
  *                              BLE_HS_EALREADY if a connection update
  *                                  procedure for this connection is already in
  *                                  progress;
+ *                              BLE_HS_EBUSY if a peer's connection parameter
+ *                                  request received before
+ *                                  BLE_GAP_EVENT_CONNECT has not been
+ *                                  answered yet (BLE_DEFER_CONN_EVENTS):
+ *                                  nothing was started, call again after
+ *                                  BLE_GAP_EVENT_CONN_UPDATE_REQ has been
+ *                                  handled;
  *                              BLE_HS_EINVAL if requested parameters are
  *                                  invalid;
  *                              Other nonzero on error.
