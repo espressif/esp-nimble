@@ -2253,14 +2253,14 @@ ble_sm_verify_auth_requirements(uint8_t cmd)
 static uint8_t
 ble_sm_verify_sec_lvl(struct ble_sm_proc *proc)
 {
-    /* Level 3 and 4 require MITM protection */
-    if (ble_hs_cfg.sm_sec_lvl >= 3 &&
+    /* Level 3, 4 and Secure Connections Only mode require MITM protection */
+    if ((ble_hs_cfg.sm_sec_lvl >= 3 || ble_hs_cfg.sm_sc_only) &&
         !(proc->flags & BLE_SM_PROC_F_AUTHENTICATED)) {
         return BLE_SM_ERR_AUTHREQ;
     }
 
-    /* Level 4 requires SC with 128 bit key */
-    if (ble_hs_cfg.sm_sec_lvl == 4) {
+    /* Level 4 and Secure Connections Only mode require SC with 128 bit key */
+    if (ble_hs_cfg.sm_sec_lvl == 4 || ble_hs_cfg.sm_sc_only) {
         if (!(proc->flags & BLE_SM_PROC_F_SC)) {
             return BLE_SM_ERR_AUTHREQ;
         }

@@ -303,8 +303,8 @@ struct ble_hs_cfg {
     /** @brief Security Manager MITM flag
      *
      * If set proper flag in Pairing Request/Response will be set. This requests
-     * Man-In-The-Middle protection when pairing. Use sm_sec_lvl 3 or 4 to
-     * enforce it.
+     * Man-In-The-Middle protection when pairing. Use sm_sec_lvl 3 or 4, or
+     * sm_sc_only, to enforce it.
      */
     unsigned sm_mitm:1;
 
@@ -321,6 +321,7 @@ struct ble_hs_cfg {
      * If set, this will enforce P-256 elliptic curve encryption algorithm
      * during pairing.
      * It will force the max key size to be used during pairing.
+     * Pairing fails if selected method is not authenticated.
      */
     unsigned sm_sc_only:1;
 
