@@ -997,6 +997,17 @@ ble_sm_read_bond(uint16_t conn_handle, struct ble_store_value_sec *out_bond)
     return rc;
 }
 
+/* Checks if new pairing is weaker than existing bond */
+static bool
+ble_sm_pair_weakens_bond(const struct ble_store_value_sec *bond,
+                         ble_sm_proc_flags proc_flags, uint8_t key_size)
+{
+    return (bond->sc && !(proc_flags & BLE_SM_PROC_F_SC)) ||
+           (bond->authenticated &&
+            !(proc_flags & BLE_SM_PROC_F_AUTHENTICATED)) ||
+           key_size < bond->key_size;
+}
+
 /**
  * Checks if the specified peer is already bonded.  If it is, the application
  * is queried about how to proceed: retry or ignore.  The application should
@@ -1111,9 +1122,7 @@ ble_sm_chk_repeat_pairing(uint16_t conn_handle,
          * replacement with equal or stronger security is intentional.
          */
         if (MYNEWT_VAL(BLE_SMP_HARDENED_REPAIRING) &&
-            ((bond.sc && !rp.new_sc) ||
-             (bond.authenticated && !rp.new_authenticated) ||
-             (key_size < bond.key_size))) {
+            ble_sm_pair_weakens_bond(&bond, proc_flags, key_size)) {
             *out_sm_err = key_size < bond.key_size ? BLE_SM_ERR_ENC_KEY_SZ
                                                     : BLE_SM_ERR_AUTHREQ;
             *out_terminate = true;
@@ -2278,6 +2287,10 @@ ble_sm_pair_req_rx(uint16_t conn_handle, struct os_mbuf **om,
                    struct ble_sm_result *res)
 {
     struct ble_sm_pair_cmd *req;
+#if MYNEWT_VAL(BLE_SMP_REQUIRE_ENC_BEFORE_REPAIR) || \
+    MYNEWT_VAL(BLE_SMP_HARDENED_REPAIRING)
+    struct ble_store_value_sec bond;
+#endif
     struct ble_sm_proc *proc;
     struct ble_sm_proc *prev;
     struct ble_hs_conn *conn;
@@ -2377,16 +2390,19 @@ ble_sm_pair_req_rx(uint16_t conn_handle, struct os_mbuf **om,
             res->sm_err = BLE_SM_ERR_AUTHREQ;
             res->app_status = BLE_HS_SM_US_ERR(BLE_SM_ERR_AUTHREQ);
             res->enc_cb = 1;
+            res->keep_bond = 1;
         } else if (ble_hs_cfg.sm_sc_only && (req->max_enc_key_size != BLE_SM_PAIR_KEY_SZ_MAX)) {
             /* Fail if Secure Connections Only mode is on and key size is too small
              */
             res->sm_err = BLE_SM_ERR_ENC_KEY_SZ;
             res->app_status = BLE_HS_SM_US_ERR(BLE_SM_ERR_ENC_KEY_SZ);
             res->enc_cb = 1;
+            res->keep_bond = 1;
         } else if (!ble_sm_verify_auth_requirements(req->authreq)) {
             res->sm_err = BLE_SM_ERR_AUTHREQ;
             res->app_status = BLE_HS_SM_US_ERR(BLE_SM_ERR_AUTHREQ);
             res->enc_cb = 1;
+            res->keep_bond = 1;
         } else {
             /* The request looks good.  Precalculate our pairing response and
              * determine some properties of the imminent link.  We need this
@@ -2397,6 +2413,9 @@ ble_sm_pair_req_rx(uint16_t conn_handle, struct os_mbuf **om,
             ble_sm_pair_rsp_fill(proc);
             ble_sm_pair_cfg(proc);
 
+            proc_flags = proc->flags;
+            key_size = proc->key_size;
+
             res->sm_err = ble_sm_verify_sec_lvl(proc);
             if (res->sm_err != 0) {
                 res->app_status = BLE_HS_SM_US_ERR(res->sm_err);
@@ -2404,14 +2423,35 @@ ble_sm_pair_req_rx(uint16_t conn_handle, struct os_mbuf **om,
                 /* Keep existing bond */
                 res->keep_bond = 1;
             } else {
-                proc_flags = proc->flags;
-                key_size = proc->key_size;
                 res->execute = 1;
             }
         }
     }
 
     ble_hs_unlock();
+
+#if MYNEWT_VAL(BLE_SMP_REQUIRE_ENC_BEFORE_REPAIR)
+    /* Bonded peer must encrypt the link before pairing again */
+    if (res->enc_cb && ble_sm_read_bond(conn_handle, &bond) == 0) {
+        ble_hs_lock();
+        conn = ble_hs_conn_find(conn_handle);
+        if (conn != NULL && !conn->bhc_sec_state.encrypted) {
+            res->terminate = 1;
+            res->keep_bond = 1;
+        }
+        ble_hs_unlock();
+    }
+#endif
+
+#if MYNEWT_VAL(BLE_SMP_HARDENED_REPAIRING)
+    /* Disconnect if refused pairing method would weaken existing bond */
+    if (res->enc_cb && key_size != 0 &&
+        ble_sm_read_bond(conn_handle, &bond) == 0 &&
+        ble_sm_pair_weakens_bond(&bond, proc_flags, key_size)) {
+        res->terminate = 1;
+        res->keep_bond = 1;
+    }
+#endif
 
     /* Check if we are already bonded to this peer.  If so, give the
      * application an opportunity to delete the old bond.
@@ -2481,10 +2521,12 @@ ble_sm_pair_rsp_rx(uint16_t conn_handle, struct os_mbuf **om,
             res->sm_err = BLE_SM_ERR_ENC_KEY_SZ;
             res->app_status = BLE_HS_SM_US_ERR(BLE_SM_ERR_ENC_KEY_SZ);
             res->enc_cb = 1;
+            res->keep_bond = 1;
         } else if (!ble_sm_verify_auth_requirements(rsp->authreq)) {
             res->sm_err = BLE_SM_ERR_AUTHREQ;
             res->app_status = BLE_HS_SM_US_ERR(BLE_SM_ERR_AUTHREQ);
             res->enc_cb = 1;
+            res->keep_bond = 1;
         } else if (MYNEWT_VAL(BLE_SMP_HARDENED_REPAIRING) &&
                    bond_rc == 0 && bond.ltk_present &&
                    proc->sec_req_valid &&
