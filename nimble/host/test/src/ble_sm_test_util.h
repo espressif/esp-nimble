@@ -124,6 +124,13 @@ void ble_sm_test_util_peer_sc_good(struct ble_sm_test_params *params);
 void ble_sm_test_util_us_sc_good(struct ble_sm_test_params *params);
 void ble_sm_test_util_us_sc_bad(struct ble_sm_test_params *params);
 void ble_sm_test_util_us_fail_inval(struct ble_sm_test_params *params);
+void ble_sm_test_util_peer_sec_lvl(struct ble_sm_test_params *params,
+                                   uint8_t sec_lvl);
+void ble_sm_test_util_peer_sec_lvl_bonded(struct ble_sm_test_params *params,
+                                          uint8_t sec_lvl, int authenticated,
+                                          int encrypted);
+void ble_sm_test_util_us_sec_lvl(struct ble_sm_test_params *params,
+                                 uint8_t sec_lvl);
 
 #ifdef __cplusplus
 }

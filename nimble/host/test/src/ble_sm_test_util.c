@@ -412,6 +412,8 @@ ble_sm_test_util_init(void)
 
     memset(&ble_sm_test_ioact, 0, sizeof ble_sm_test_ioact);
     memset(&ble_sm_test_sec_state, 0xff, sizeof ble_sm_test_sec_state);
+
+    ble_hs_cfg.sm_sec_lvl = MYNEWT_VAL(BLE_SM_LVL);
 }
 
 static void
@@ -2978,6 +2980,153 @@ ble_sm_test_util_us_fail_inval(struct ble_sm_test_params *params)
     /* Verify that connection has correct security state. */
     TEST_ASSERT(!conn->bhc_sec_state.encrypted);
     TEST_ASSERT(!conn->bhc_sec_state.authenticated);
+}
+
+/**
+ * Verifies how a pairing attempt that the security level accepts or rejects
+ * was handled.  params->pair_fail.reason is the reason we are expected to
+ * send, or 0 if the pairing must go on.
+ */
+static void
+ble_sm_test_util_verify_sec_lvl(struct ble_sm_test_params *params,
+                                struct ble_hs_conn *conn)
+{
+    if (params->pair_fail.reason == 0) {
+        TEST_ASSERT(ble_sm_num_procs() == 1);
+        TEST_ASSERT(ble_sm_test_gap_status == -1);
+        ble_hs_test_util_prev_tx_queue_clear();
+    } else {
+        /* We sent a pair fail and nothing else. */
+        ble_sm_test_util_verify_tx_pair_fail(&params->pair_fail);
+        TEST_ASSERT(ble_hs_test_util_prev_tx_dequeue() == NULL);
+        TEST_ASSERT(ble_sm_num_procs() == 0);
+
+        /* The application was told. */
+        TEST_ASSERT(ble_sm_test_gap_event_type == BLE_GAP_EVENT_ENC_CHANGE);
+        TEST_ASSERT(ble_sm_test_gap_status ==
+                    BLE_HS_SM_US_ERR(params->pair_fail.reason));
+    }
+
+    TEST_ASSERT(!conn->bhc_sec_state.encrypted);
+    TEST_ASSERT(!conn->bhc_sec_state.authenticated);
+
+    ble_hs_test_util_conn_disconnect(2);
+}
+
+/**
+ * The peer sends a pair request while the specified security level is
+ * configured.
+ */
+void
+ble_sm_test_util_peer_sec_lvl(struct ble_sm_test_params *params,
+                              uint8_t sec_lvl)
+{
+    struct ble_sm_test_util_entity peer_entity;
+    struct ble_sm_test_util_entity our_entity;
+    struct ble_hs_conn *conn;
+    int rx_status;
+
+    ble_sm_test_util_init_good(params, 0, &conn, &our_entity, &peer_entity);
+    ble_hs_cfg.sm_sec_lvl = sec_lvl;
+
+    rx_status = params->pair_fail.reason == 0 ?
+                0 : BLE_HS_SM_US_ERR(params->pair_fail.reason);
+    ble_sm_test_util_rx_pair_req(2, peer_entity.pair_cmd, rx_status);
+
+    if (params->pair_fail.reason == 0) {
+        ble_sm_test_util_verify_tx_pair_rsp(our_entity.pair_cmd);
+    }
+
+    ble_sm_test_util_verify_sec_lvl(params, conn);
+}
+
+/**
+ * A peer that is already bonded sends a pair request which the specified
+ * security level rejects.  The bond must survive, whatever the BLE_SMP_*
+ * repairing settings are, and the application must not be asked to delete it.
+ *
+ * @param authenticated         Whether the existing bond is authenticated.
+ * @param encrypted             Whether the link is encrypted with that bond.
+ */
+void
+ble_sm_test_util_peer_sec_lvl_bonded(struct ble_sm_test_params *params,
+                                     uint8_t sec_lvl, int authenticated,
+                                     int encrypted)
+{
+    struct ble_sm_test_util_entity peer_entity;
+    struct ble_sm_test_util_entity our_entity;
+    struct ble_store_value_sec value_sec;
+    struct ble_store_key_sec key_sec;
+    struct ble_hs_conn *conn;
+    int rc;
+
+    TEST_ASSERT_FATAL(params->pair_fail.reason != 0);
+
+    ble_sm_test_util_init_good(params, 0, &conn, &our_entity, &peer_entity);
+    ble_hs_cfg.sm_sec_lvl = sec_lvl;
+
+    memset(&value_sec, 0, sizeof value_sec);
+    value_sec.peer_addr.type = peer_entity.addr_type;
+    memcpy(value_sec.peer_addr.val, peer_entity.id_addr, 6);
+    value_sec.key_size = 16;
+    value_sec.ltk_present = 1;
+    value_sec.sc = 1;
+    value_sec.authenticated = authenticated;
+    rc = ble_store_write_our_sec(&value_sec);
+    TEST_ASSERT_FATAL(rc == 0);
+    rc = ble_store_write_peer_sec(&value_sec);
+    TEST_ASSERT_FATAL(rc == 0);
+
+    conn->bhc_sec_state.encrypted = encrypted;
+
+    /* If the application is asked, it deletes the bond. */
+    ble_sm_test_repeat_pairing.params = *params;
+    ble_sm_test_repeat_pairing.rc = BLE_GAP_REPEAT_PAIRING_RETRY;
+    ble_sm_test_repeat_pairing.erase_on_retry = 1;
+
+    ble_sm_test_util_rx_pair_req(2, peer_entity.pair_cmd,
+                                 BLE_HS_SM_US_ERR(params->pair_fail.reason));
+
+    TEST_ASSERT(ble_sm_test_repeat_pairing.num_calls == 0);
+
+    memset(&key_sec, 0, sizeof key_sec);
+    key_sec.peer_addr = value_sec.peer_addr;
+    rc = ble_store_read_our_sec(&key_sec, &value_sec);
+    TEST_ASSERT(rc == 0);
+    rc = ble_store_read_peer_sec(&key_sec, &value_sec);
+    TEST_ASSERT(rc == 0);
+    TEST_ASSERT(value_sec.authenticated == authenticated);
+
+    conn->bhc_sec_state.encrypted = 0;
+    ble_sm_test_util_verify_sec_lvl(params, conn);
+}
+
+/**
+ * We send a pair request and the peer answers it while the specified security
+ * level is configured.
+ */
+void
+ble_sm_test_util_us_sec_lvl(struct ble_sm_test_params *params,
+                            uint8_t sec_lvl)
+{
+    struct ble_sm_test_util_entity peer_entity;
+    struct ble_sm_test_util_entity our_entity;
+    struct ble_hs_conn *conn;
+    int rx_status;
+    int rc;
+
+    ble_sm_test_util_init_good(params, 1, &conn, &our_entity, &peer_entity);
+    ble_hs_cfg.sm_sec_lvl = sec_lvl;
+
+    rc = ble_gap_security_initiate(2);
+    TEST_ASSERT_FATAL(rc == 0);
+    ble_sm_test_util_verify_tx_pair_req(our_entity.pair_cmd);
+
+    rx_status = params->pair_fail.reason == 0 ?
+                0 : BLE_HS_SM_US_ERR(params->pair_fail.reason);
+    ble_sm_test_util_rx_pair_rsp(2, peer_entity.pair_cmd, rx_status);
+
+    ble_sm_test_util_verify_sec_lvl(params, conn);
 }
 
 static void
