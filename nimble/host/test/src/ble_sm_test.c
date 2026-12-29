@@ -397,6 +397,145 @@ TEST_CASE_SELF(ble_sm_test_case_us_fail_inval)
     ble_hs_test_util_assert_mbufs_freed(NULL);
 }
 
+/*****************************************************************************
+ * $security level                                                           *
+ *****************************************************************************/
+
+/* We are DisplayYesNo, so the IO capabilities of the peer select the method:
+ * numeric comparison (SC only) with DisplayYesNo, passkey entry with
+ * KeyboardOnly, and Just Works with DisplayOnly and NoInputNoOutput.  Every
+ * pair request and response declares MITM.
+ */
+#define BLE_SM_TEST_LVL_LGCY    (BLE_SM_PAIR_AUTHREQ_BOND | \
+                                 BLE_SM_PAIR_AUTHREQ_MITM)
+#define BLE_SM_TEST_LVL_SC      (BLE_SM_TEST_LVL_LGCY | \
+                                 BLE_SM_PAIR_AUTHREQ_SC)
+
+static const struct ble_sm_test_sec_lvl {
+    uint8_t sec_lvl;
+    uint8_t peer_io_cap;
+    uint8_t peer_authreq;
+    uint8_t peer_key_size;
+    uint8_t our_authreq;
+
+    /* Reason in the pair fail we send; 0 if pairing goes on. */
+    uint8_t reason;
+} ble_sm_test_sec_lvls[] = {
+    /* Without a level that requires it, Just Works is accepted. */
+    { 0, BLE_HS_IO_NO_INPUT_OUTPUT, BLE_SM_TEST_LVL_SC, 16,
+      BLE_SM_TEST_LVL_SC, 0 },
+    { 2, BLE_HS_IO_NO_INPUT_OUTPUT, BLE_SM_TEST_LVL_SC, 16,
+      BLE_SM_TEST_LVL_SC, 0 },
+    { 2, BLE_HS_IO_NO_INPUT_OUTPUT, BLE_SM_TEST_LVL_LGCY, 16,
+      BLE_SM_TEST_LVL_SC, 0 },
+
+    /* Level 3 requires an authenticated method. */
+    { 3, BLE_HS_IO_NO_INPUT_OUTPUT, BLE_SM_TEST_LVL_SC, 16,
+      BLE_SM_TEST_LVL_SC, BLE_SM_ERR_AUTHREQ },
+    { 3, BLE_HS_IO_DISPLAY_ONLY, BLE_SM_TEST_LVL_SC, 16,
+      BLE_SM_TEST_LVL_SC, BLE_SM_ERR_AUTHREQ },
+    { 3, BLE_HS_IO_NO_INPUT_OUTPUT, BLE_SM_TEST_LVL_LGCY, 16,
+      BLE_SM_TEST_LVL_SC, BLE_SM_ERR_AUTHREQ },
+    { 3, BLE_HS_IO_DISPLAY_YESNO, BLE_SM_TEST_LVL_SC, 16,
+      BLE_SM_TEST_LVL_SC, 0 },
+    { 3, BLE_HS_IO_KEYBOARD_ONLY, BLE_SM_TEST_LVL_SC, 16,
+      BLE_SM_TEST_LVL_SC, 0 },
+    { 3, BLE_HS_IO_KEYBOARD_ONLY, BLE_SM_TEST_LVL_LGCY, 7,
+      BLE_SM_TEST_LVL_SC, 0 },
+
+    /* Level 4 requires Secure Connections and a 128 bit key as well. */
+    { 4, BLE_HS_IO_NO_INPUT_OUTPUT, BLE_SM_TEST_LVL_SC, 16,
+      BLE_SM_TEST_LVL_SC, BLE_SM_ERR_AUTHREQ },
+    { 4, BLE_HS_IO_KEYBOARD_ONLY, BLE_SM_TEST_LVL_SC, 16,
+      BLE_SM_TEST_LVL_LGCY, BLE_SM_ERR_AUTHREQ },
+    { 4, BLE_HS_IO_DISPLAY_YESNO, BLE_SM_TEST_LVL_SC, 15,
+      BLE_SM_TEST_LVL_SC, BLE_SM_ERR_ENC_KEY_SZ },
+    { 4, BLE_HS_IO_DISPLAY_YESNO, BLE_SM_TEST_LVL_SC, 16,
+      BLE_SM_TEST_LVL_SC, 0 },
+};
+
+static struct ble_sm_test_params
+ble_sm_test_util_sec_lvl_params(const struct ble_sm_test_sec_lvl *lvl,
+                                int we_are_initiator)
+{
+    struct ble_sm_pair_cmd peer_cmd = {
+        .io_cap = lvl->peer_io_cap,
+        .authreq = lvl->peer_authreq,
+        .max_enc_key_size = lvl->peer_key_size,
+        .init_key_dist = 0x07,
+        .resp_key_dist = 0x07,
+    };
+    struct ble_sm_pair_cmd our_cmd = {
+        .io_cap = BLE_HS_IO_DISPLAY_YESNO,
+        .authreq = lvl->our_authreq,
+        .max_enc_key_size = 16,
+        .init_key_dist = 0x07,
+        .resp_key_dist = 0x07,
+    };
+    struct ble_sm_test_params params = {
+        .init_id_addr = {0xe1, 0xfc, 0xda, 0xf4, 0xb7, 0x6c},
+        .resp_id_addr = {0x03, 0x02, 0x01, 0x50, 0x13, 0x00},
+        .pair_req = we_are_initiator ? our_cmd : peer_cmd,
+        .pair_rsp = we_are_initiator ? peer_cmd : our_cmd,
+        .pair_fail = { .reason = lvl->reason },
+    };
+
+    return params;
+}
+
+TEST_CASE_SELF(ble_sm_test_case_peer_sec_lvl)
+{
+    struct ble_sm_test_params params;
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(ble_sm_test_sec_lvls); i++) {
+        params = ble_sm_test_util_sec_lvl_params(ble_sm_test_sec_lvls + i, 0);
+        ble_sm_test_util_peer_sec_lvl(&params,
+                                      ble_sm_test_sec_lvls[i].sec_lvl);
+    }
+
+    ble_hs_test_util_assert_mbufs_freed(NULL);
+}
+
+TEST_CASE_SELF(ble_sm_test_case_peer_sec_lvl_bonded)
+{
+    struct ble_sm_test_params params;
+    int authenticated;
+    int encrypted;
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(ble_sm_test_sec_lvls); i++) {
+        /* The rows that the pairing method fails. */
+        if (ble_sm_test_sec_lvls[i].reason != BLE_SM_ERR_AUTHREQ) {
+            continue;
+        }
+
+        params = ble_sm_test_util_sec_lvl_params(ble_sm_test_sec_lvls + i, 0);
+        for (authenticated = 0; authenticated <= 1; authenticated++) {
+            for (encrypted = 0; encrypted <= 1; encrypted++) {
+                ble_sm_test_util_peer_sec_lvl_bonded(
+                    &params, ble_sm_test_sec_lvls[i].sec_lvl, authenticated,
+                    encrypted);
+            }
+        }
+    }
+
+    ble_hs_test_util_assert_mbufs_freed(NULL);
+}
+
+TEST_CASE_SELF(ble_sm_test_case_us_sec_lvl)
+{
+    struct ble_sm_test_params params;
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(ble_sm_test_sec_lvls); i++) {
+        params = ble_sm_test_util_sec_lvl_params(ble_sm_test_sec_lvls + i, 1);
+        ble_sm_test_util_us_sec_lvl(&params, ble_sm_test_sec_lvls[i].sec_lvl);
+    }
+
+    ble_hs_test_util_assert_mbufs_freed(NULL);
+}
+
 TEST_SUITE(ble_sm_gen_test_suite)
 {
     ble_sm_test_case_f4();
@@ -410,5 +549,8 @@ TEST_SUITE(ble_sm_gen_test_suite)
     ble_sm_test_case_peer_bonding_bad();
     ble_sm_test_case_conn_broken();
     ble_sm_test_case_peer_sec_req_inval();
+    ble_sm_test_case_peer_sec_lvl();
+    ble_sm_test_case_peer_sec_lvl_bonded();
+    ble_sm_test_case_us_sec_lvl();
 }
 #endif
