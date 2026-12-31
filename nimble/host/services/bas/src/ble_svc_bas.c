@@ -248,6 +248,18 @@ ble_svc_bas_est_service_date_timer_deinit(void)
 }
 #endif
 
+#if !MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
+void
+ble_svc_bas_ctx_deinit(void)
+{
+#if BLE_SVC_BAS_EST_DATE
+    ble_svc_bas_est_service_date_timer_deinit();
+#endif
+    ble_svc_bas_initialized = false;
+    ble_svc_bas_counted = false;
+}
+#endif
+
 #if MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
 int
 ble_svc_bas_ensure_ctx_init(void)

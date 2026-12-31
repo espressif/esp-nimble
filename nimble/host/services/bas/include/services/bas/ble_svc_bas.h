@@ -269,9 +269,15 @@ int ble_svc_bas_serial_number_set(const char *serial);
 void ble_svc_bas_init(void);
 void ble_svc_bas_deinit(void);
 
+/**
+ * Release the Battery Service state (its context with
+ * BLE_STATIC_TO_DYNAMIC), so that the next ble_svc_bas_init() registers the
+ * service again. Called by esp_nimble_deinit().
+ */
+void ble_svc_bas_ctx_deinit(void);
+
 #if MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
 int ble_svc_bas_ensure_ctx_init(void);
-void ble_svc_bas_ctx_deinit(void);
 #endif
 
 #ifdef __cplusplus
