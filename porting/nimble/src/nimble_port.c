@@ -64,6 +64,10 @@ extern void os_msys_init(void);
 extern void ble_hs_deinit(void);
 #endif
 
+#if MYNEWT_VAL(BLE_GATTS) && CONFIG_BT_NIMBLE_BAS_SERVICE
+#include "services/bas/ble_svc_bas.h"
+#endif
+
 #if MYNEWT_VAL(BLE_STATIC_TO_DYNAMIC)
 #include "esp_nimble_mem.h"
 typedef struct {
@@ -300,6 +304,14 @@ esp_err_t esp_nimble_deinit(void)
     ble_buf_free();
 #endif
 
+#endif
+
+#if MYNEWT_VAL(BLE_GATTS) && CONFIG_BT_NIMBLE_BAS_SERVICE
+    /* An application can keep the Battery Service registered until the host
+     * stops (esp_hid does). Release its state here, so that the next
+     * ble_svc_bas_init() starts from scratch, and release its timer while
+     * the default event queue still exists. */
+    ble_svc_bas_ctx_deinit();
 #endif
 
     ble_hs_deinit();
