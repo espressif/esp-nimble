@@ -141,15 +141,12 @@ void ble_hs_reset_rpa_timeout(void)
 }
 
 #if (!MYNEWT_VAL(BLE_HOST_BASED_PRIVACY))
-#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
 static uint8_t ble_hs_pvcy_resolve_en;
-#endif
 
 int
 ble_hs_pvcy_set_resolve_enabled(int enable)
 {
     struct ble_hci_le_set_addr_res_en_cp cmd;
-#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
     int rc;
 
     cmd.enable = !!enable;
@@ -162,16 +159,8 @@ ble_hs_pvcy_set_resolve_enabled(int enable)
     }
 
     return rc;
-#else
-    cmd.enable = enable;
-
-    return ble_hs_hci_cmd_tx(BLE_HCI_OP(BLE_HCI_OGF_LE,
-                                        BLE_HCI_OCF_LE_SET_ADDR_RES_EN),
-                             &cmd, sizeof(cmd), NULL, 0);
-#endif
 }
 
-#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
 static void
 ble_hs_pvcy_restore_resolve_if_needed(uint8_t was_enabled)
 {
@@ -191,7 +180,6 @@ ble_hs_pvcy_restore_resolve_if_needed(uint8_t was_enabled)
                    "retries; privacy broken\n");
     }
 }
-#endif
 #endif
 
 int
@@ -308,7 +296,6 @@ ble_hs_pvcy_add_entry_hci(const uint8_t *addr, uint8_t addr_type,
     return 0;
 }
 
-#if MYNEWT_VAL(BLE_DEFER_CONN_EVENTS)
 int
 ble_hs_pvcy_replace_entry(const uint8_t *addr, uint8_t addr_type,
                           const uint8_t *irk)
@@ -341,7 +328,6 @@ ble_hs_pvcy_replace_entry(const uint8_t *addr, uint8_t addr_type,
     return rc;
 #endif
 }
-#endif /* MYNEWT_VAL(BLE_DEFER_CONN_EVENTS) */
 
 int
 ble_hs_pvcy_add_entry(const uint8_t *addr, uint8_t addr_type,
