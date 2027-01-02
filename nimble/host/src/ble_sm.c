@@ -1248,6 +1248,15 @@ ble_sm_process_result(uint16_t conn_handle, struct ble_sm_result *res,
             }
         }
 
+        /* Without a pairing in progress nothing has failed, whatever the peer
+         * sent, and a refused Security Request is not a failed pairing
+         * either: keep the bond this peer may have.
+         */
+        if (res && res->app_status != 0 &&
+            (proc == NULL || proc->state == BLE_SM_PROC_STATE_SEC_REQ)) {
+            res->keep_bond = 1;
+        }
+
         if (res && (res->sm_err != 0) && tx_fail) {
             ble_sm_pair_fail_tx(conn_handle, res->sm_err);
         }
