@@ -124,6 +124,9 @@ void ble_sm_test_util_peer_sc_good(struct ble_sm_test_params *params);
 void ble_sm_test_util_us_sc_good(struct ble_sm_test_params *params);
 void ble_sm_test_util_us_sc_bad(struct ble_sm_test_params *params);
 void ble_sm_test_util_us_fail_inval(struct ble_sm_test_params *params);
+void ble_sm_test_util_rx_fail_bonded(int we_are_master, int initiate,
+                                     const uint8_t *pdu, int len,
+                                     int rx_status, int kept);
 
 #ifdef __cplusplus
 }
