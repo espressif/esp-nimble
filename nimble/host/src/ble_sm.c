@@ -2443,6 +2443,13 @@ ble_sm_pair_req_rx(uint16_t conn_handle, struct os_mbuf **om,
 
     ble_hs_unlock();
 
+    /* A request refused above never reaches the check for a repeated pairing,
+     * so it must not cost the peer the bond it may have.
+     */
+    if (res->app_status != 0) {
+        res->keep_bond = 1;
+    }
+
 #if MYNEWT_VAL(BLE_SMP_REQUIRE_ENC_BEFORE_REPAIR)
     /* Bonded peer must encrypt the link before pairing again */
     if (res->enc_cb && ble_sm_read_bond(conn_handle, &bond) == 0) {
