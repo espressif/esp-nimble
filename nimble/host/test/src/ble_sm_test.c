@@ -521,6 +521,32 @@ TEST_CASE_SELF(ble_sm_test_case_us_fail_inval)
     ble_hs_test_util_assert_mbufs_freed(NULL);
 }
 
+/* With BLE_SMP_REMOVE_BOND_ON_PAIR_FAIL_AS_PERIPHERAL a failed pairing removes
+ * the bond.  A request that is refused must not.
+ */
+TEST_CASE_SELF(ble_sm_test_case_peer_refused_req_bonded)
+{
+    static const struct {
+        uint8_t pdu[7];
+        uint8_t reason;
+    } reqs[] = {
+        /* Invalid key size - too small. */
+        { { BLE_SM_OP_PAIR_REQ, 1, 0, 0x0d, 6, 7, 7 }, BLE_SM_ERR_ENC_KEY_SZ },
+        /* Invalid key size - too large. */
+        { { BLE_SM_OP_PAIR_REQ, 1, 0, 0x0d, 17, 7, 7 }, BLE_SM_ERR_INVAL },
+        /* Reserved Bonding_Flags value. */
+        { { BLE_SM_OP_PAIR_REQ, 1, 0, 0x0e, 16, 7, 7 }, BLE_SM_ERR_INVAL },
+    };
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(reqs); i++) {
+        ble_sm_test_util_rx_fail_bonded(0, 0, reqs[i].pdu, sizeof reqs[i].pdu,
+                                        BLE_HS_SM_US_ERR(reqs[i].reason), 1);
+    }
+
+    ble_hs_test_util_assert_mbufs_freed(NULL);
+}
+
 TEST_SUITE(ble_sm_gen_test_suite)
 {
     ble_sm_test_case_f4();
@@ -540,5 +566,6 @@ TEST_SUITE(ble_sm_gen_test_suite)
     ble_sm_test_case_conn_broken();
     ble_sm_test_case_peer_sec_req_inval();
     ble_sm_test_case_peer_sec_req_reject();
+    ble_sm_test_case_peer_refused_req_bonded();
 }
 #endif

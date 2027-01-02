@@ -3070,3 +3070,84 @@ ble_sm_test_util_repeat_pairing(struct ble_sm_test_params *params, int sc)
     /* Verify repeat pairing event got reported once. */
     TEST_ASSERT(ble_sm_test_repeat_pairing.num_calls == 1);
 }
+
+/**
+ * Receives an SM packet that fails from a bonded peer, and verifies whether
+ * the bond is still stored.
+ *
+ * @param initiate              Whether we have sent a request that waits for
+ *                                  its answer: a Pairing Request as the
+ *                                  central, a Security Request as the
+ *                                  peripheral.
+ * @param rx_status             The expected result of the packet.
+ * @param kept                  Whether the bond must still be stored.
+ */
+void
+ble_sm_test_util_rx_fail_bonded(int we_are_master, int initiate,
+                                const uint8_t *pdu, int len, int rx_status,
+                                int kept)
+{
+    const uint8_t peer_addr[6] = {0xe1, 0xfc, 0xda, 0xf4, 0xb7, 0x6c};
+    struct ble_store_value_sec value_sec;
+    struct ble_store_key_sec key_sec;
+    struct hci_data_hdr hci_hdr;
+    struct ble_hs_conn *conn;
+    struct os_mbuf *om;
+    int rc;
+
+    ble_sm_test_util_init();
+
+    ble_hs_test_util_create_conn(2, peer_addr, ble_sm_test_util_conn_cb, NULL);
+
+    if (!we_are_master) {
+        ble_hs_lock();
+        conn = ble_hs_conn_find(2);
+        TEST_ASSERT_FATAL(conn != NULL);
+        conn->bhc_flags &= ~BLE_HS_CONN_F_MASTER;
+        ble_hs_unlock();
+    }
+
+    memset(&value_sec, 0, sizeof value_sec);
+    value_sec.peer_addr.type = BLE_ADDR_PUBLIC;
+    memcpy(value_sec.peer_addr.val, peer_addr, sizeof peer_addr);
+    value_sec.key_size = 16;
+    value_sec.ltk_present = 1;
+    value_sec.authenticated = 1;
+    value_sec.sc = 1;
+    rc = ble_store_write_our_sec(&value_sec);
+    TEST_ASSERT_FATAL(rc == 0);
+    rc = ble_store_write_peer_sec(&value_sec);
+    TEST_ASSERT_FATAL(rc == 0);
+
+    if (initiate) {
+        if (we_are_master) {
+            ble_sm_dbg_set_next_pair_rand(((uint8_t[16]){0}));
+            rc = ble_sm_pair_initiate(2);
+        } else {
+            rc = ble_sm_slave_initiate(2);
+        }
+        TEST_ASSERT_FATAL(rc == 0);
+        TEST_ASSERT(ble_sm_num_procs() == 1);
+    }
+
+    hci_hdr = BLE_SM_TEST_UTIL_HCI_HDR(
+        2, BLE_HCI_PB_FIRST_FLUSH, BLE_L2CAP_HDR_SZ + len);
+    om = ble_hs_mbuf_l2cap_pkt();
+    TEST_ASSERT_FATAL(om != NULL);
+    rc = os_mbuf_append(om, pdu, len);
+    TEST_ASSERT_FATAL(rc == 0);
+    rc = ble_hs_test_util_l2cap_rx_first_frag(2, BLE_L2CAP_CID_SM, &hci_hdr,
+                                              om);
+    TEST_ASSERT(rc == rx_status);
+    TEST_ASSERT(ble_sm_num_procs() == 0);
+
+    ble_hs_test_util_prev_tx_queue_clear();
+
+    /* Verify that the bond was kept or removed. */
+    memset(&key_sec, 0, sizeof key_sec);
+    key_sec.peer_addr = value_sec.peer_addr;
+    rc = ble_store_read_our_sec(&key_sec, &value_sec);
+    TEST_ASSERT(rc == (kept ? 0 : BLE_HS_ENOENT));
+    rc = ble_store_read_peer_sec(&key_sec, &value_sec);
+    TEST_ASSERT(rc == (kept ? 0 : BLE_HS_ENOENT));
+}
